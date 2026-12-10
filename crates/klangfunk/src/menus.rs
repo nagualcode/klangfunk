@@ -361,6 +361,13 @@ impl App {
         }
         note(ui, pal, if two { "Each deck signs in on its own." } else { "One login feeds both decks. Turn this on to use a different account on each deck." });
 
+        let mut hist = self.settings.history;
+        if ui.checkbox(&mut hist, "Keep a history of the songs played").changed() {
+            self.settings.history = hist;
+            self.save_settings();
+        }
+        note(ui, pal, "A list per day, in the sidebar: every song that played for more than 30 seconds on a deck.");
+
         // ---- display
         section(ui, pal, "Display");
         let mut wave = self.settings.spotify_wave;

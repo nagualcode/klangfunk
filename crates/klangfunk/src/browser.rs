@@ -225,12 +225,12 @@ impl App {
             if !self.query.is_empty() && widgets::caps_button(ui, pal, "Clear", false, pal.ink, true).clicked() {
                 acts.push(Act::ClearSearch);
             }
-            if widgets::caps_button(ui, pal, "Search", false, pal.ink, !self.query.trim().is_empty()).clicked() {
+            if widgets::icon_button(ui, pal, widgets::Icon::Search, "Search", false, pal.ink, !self.query.trim().is_empty()).clicked() {
                 acts.push(Act::Submit);
             }
             // plays the selected song in the headphones only (again: stops)
             let previewing = self.preview_id.is_some();
-            if crate::learn::with("library.preview", || widgets::caps_button(ui, pal, if previewing { "Stop preview" } else { "Preview" }, previewing, pal.ink, true)).clicked() && !crate::learn::active() {
+            if crate::learn::with("library.preview", || widgets::icon_button(ui, pal, widgets::Icon::Headphones, if previewing { "Stop the preview" } else { "Preview the selected song in the headphones" }, previewing, pal.ink, true)).clicked() && !crate::learn::active() {
                 self.pending_preview = true;
             }
             let w = ui.available_width() - 20.0;
@@ -317,6 +317,21 @@ impl App {
                     acts.push(Act::NewPlaylist);
                 }
             }
+            // ---- what was played, a list per day ---------------------------------
+            if !self.library.history.is_empty() {
+                let open = self.is_open("history");
+                if tree_row(ui, pal, TreeRow { level: 0.0, label: "History", count: Some(self.library.history.len().to_string()), mark: None, open: Some(open), selected: false, soft: false, drag: false }).clicked() {
+                    acts.push(Act::Toggle("history".into()));
+                }
+                if open {
+                    for (day, tracks) in self.library.history.iter().rev() {
+                        let sel = matches!(&self.view, View::History(d) if d == day);
+                        if tree_row(ui, pal, TreeRow { level: 1.0, label: day, count: Some(tracks.len().to_string()), mark: None, open: None, selected: sel, soft: false, drag: false }).clicked() {
+                            acts.push(Act::Select(View::History(day.clone())));
+                        }
+                    }
+                }
+            }
             // ---- both accounts, side by side in one outline --------------------
             for slot in 0..if self.settings.two_logins { 2 } else { 1 } {
                 let key = format!("acct{slot}");
@@ -396,6 +411,7 @@ impl App {
                 Some(Load::Failed(e)) => vec![Item::Note(e.clone())],
                 _ => vec![Item::Note("Loading…".into())],
             }),
+            View::History(day) => (format!("Played on {day}"), self.library.history.get(day).map(|v| v.iter().map(Item::Track).collect()).unwrap_or_default()),
             View::Search => {
                 let q = self.query.trim();
                 let mut v = Vec::new();
@@ -482,7 +498,7 @@ impl App {
                 if remote_list && n > 0 && widgets::caps_button(ui, pal, "Save all to Library", false, pal.ink, true).clicked() {
                     acts.push(Act::AddAll);
                 }
-                if in_library_view && !asking && widgets::caps_button(ui, pal, "Add files", false, pal.ink, true).clicked() {
+                if in_library_view && !asking && widgets::icon_button(ui, pal, widgets::Icon::AddFiles, "Add files to the library", false, pal.ink, true).clicked() {
                     acts.push(Act::Remove(String::new()));
                 }
                 if !self.status.is_empty() {

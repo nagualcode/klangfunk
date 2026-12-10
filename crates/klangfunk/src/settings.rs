@@ -34,6 +34,8 @@ pub struct Settings {
     pub spotify_wave: bool,
     /// One Spotify login per deck. Off (the default): one login feeds both decks.
     pub two_logins: bool,
+    /// Keep a list of what was played (a list per day, in the library). On by default.
+    pub history: bool,
     /// The MIDI controller (port name) and what its controls move.
     pub midi_input: String,
     pub midi_map: Vec<crate::midi::Binding>,
@@ -43,7 +45,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { web_client_id: String::new(), collapsed: vec![], output_device: String::new(), master_pair: 0, cue_mode: "off".into(), cue_pair: 1, cue_db: -6.0, cue_device: String::new(), cue_delay_ms: 40, library_zoom: 1.0, crossfader_curve: "blend".into(), wheel_speed: 1.0, spotify_wave: false, two_logins: false, midi_input: String::new(), midi_map: vec![], leds: vec![] }
+        Self { web_client_id: String::new(), collapsed: vec![], output_device: String::new(), master_pair: 0, cue_mode: "off".into(), cue_pair: 1, cue_db: -6.0, cue_device: String::new(), cue_delay_ms: 40, library_zoom: 1.0, crossfader_curve: "blend".into(), wheel_speed: 1.0, spotify_wave: false, two_logins: false, history: true, midi_input: String::new(), midi_map: vec![], leds: vec![] }
     }
 }
 

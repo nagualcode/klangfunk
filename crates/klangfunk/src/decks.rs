@@ -101,7 +101,7 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                         // a dot in the middle of the disc: orange while the Spotify song is still coming into memory, green once all of it is
                         if let Some(done) = d.download_state() {
                             let c = if done { egui::Color32::from_rgb(46, 160, 80) } else { egui::Color32::from_rgb(235, 140, 30) };
-                            ui.painter().circle(out.rect.center(), 5.0, c, egui::Stroke::new(1.5, pal.paper));
+                            ui.painter().circle_filled(out.rect.center(), 3.0, c);
                         }
                         if !crate::learn::active() {
                             if let Some(f) = out.seek {
@@ -139,16 +139,21 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                                     p.loop_cmd.store(cmd, Relaxed);
                                 }
                             };
+                            let li = |ui: &mut Ui, icon: widgets::Icon, tip: &str, id: &str, on: bool, enabled: bool, cmd: u32| {
+                                if crate::learn::with(&d_id(id), || widgets::icon_button(ui, pal, icon, tip, on, color, enabled)).clicked() {
+                                    p.loop_cmd.store(cmd, Relaxed);
+                                }
+                            };
                             lc(ui, "A", "loop_a", a_set, loaded && playing, LOOP_SET_A);
                             lc(ui, "B", "loop_b", b_set, loaded && a_set, LOOP_SET_B);
-                            lc(ui, "Loop", "loop_on", lv.on, a_set && b_set, LOOP_TOGGLE);
-                            lc(ui, "Clr", "loop_clear", false, a_set, LOOP_CLEAR);
+                            li(ui, widgets::Icon::Loop, "Loop between A and B", "loop_on", lv.on, a_set && b_set, LOOP_TOGGLE);
+                            li(ui, widgets::Icon::Clear, "Forget the loop", "loop_clear", false, a_set, LOOP_CLEAR);
                             let rev = p.rev.load(Relaxed);
-                            if crate::learn::with(&d_id("rev"), || widgets::caps_button_w(ui, pal, "Rev", rev, color, loaded, 4.5)).clicked() {
+                            if crate::learn::with(&d_id("rev"), || widgets::icon_button(ui, pal, widgets::Icon::Reverse, "Play backwards", rev, color, loaded)).clicked() {
                                 p.rev.store(!rev, Relaxed);
                             }
                             // takes the song off the deck; not while it plays
-                            if crate::learn::with(&d_id("unload"), || widgets::caps_button_w(ui, pal, "Eject", false, color, loaded && !playing, 4.5)).clicked() {
+                            if crate::learn::with(&d_id("unload"), || widgets::icon_button(ui, pal, widgets::Icon::Eject, "Take the song off the deck (not while it plays)", false, color, loaded && !playing)).clicked() {
                                 unload = true;
                             }
                         });

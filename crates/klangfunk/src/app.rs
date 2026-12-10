@@ -32,6 +32,8 @@ pub(crate) enum View {
     /// Songs read from Spotify, kept under `key` in `lists`.
     List { key: String, title: String },
     Search,
+    /// What was played on one day (`YYYY-MM-DD`).
+    History(String),
 }
 
 pub struct App {
@@ -68,6 +70,9 @@ pub struct App {
     pub(crate) pending_load: [bool; 2],
     /// The controller (or the button) asked to preview the selected song.
     pub(crate) pending_preview: bool,
+    /// Per deck: the song being counted for the history, the seconds it has played, whether it is noted.
+    pub(crate) played: [(Option<String>, f32, bool); 2],
+    pub(crate) played_at: std::time::Instant,
     /// When the sound card was last tried again after its stream failed.
     pub(crate) audio_retry: Option<std::time::Instant>,
     /// The app's CPU use (percent of one core), measured about once a second: (when, cpu seconds then, last value).
@@ -210,6 +215,8 @@ impl App {
             pending_browse: 0,
             pending_load: [false; 2],
             pending_preview: false,
+            played: Default::default(),
+            played_at: std::time::Instant::now(),
             audio_retry: None,
             cpu: (std::time::Instant::now(), 0.0, 0.0),
             preview_id: None,
@@ -622,6 +629,7 @@ impl App {
                 }
             }
         }
+        self.poll_history();
         self.poll_wheel();
         for e in self.midi.take_events() {
             match e {
@@ -802,6 +810,38 @@ impl App {
         }
     }
 
+    /// Counts what each deck plays; a song that has played for more than 30 seconds goes into today's history.
+    fn poll_history(&mut self) {
+        let dt = self.played_at.elapsed().as_secs_f32().min(1.0);
+        self.played_at = std::time::Instant::now();
+        let Ok(e) = &self.engine else { return };
+        let mut noted: Vec<klangfunk_library::Track> = Vec::new();
+        for (slot, d) in e.decks.iter().enumerate() {
+            let id = d.track.as_ref().map(|t| t.id.clone());
+            let entry = &mut self.played[slot];
+            // a song loaded afresh starts the count again
+            if entry.0 != id || (id.is_some() && d.last_load_at().is_some_and(|t| t.elapsed().as_secs_f32() < dt + 0.05)) {
+                *entry = (id.clone(), 0.0, false);
+            }
+            if id.is_some() && d.params.play.load(std::sync::atomic::Ordering::Relaxed) && d.info().loaded.load(std::sync::atomic::Ordering::Relaxed) {
+                entry.1 += dt;
+                if entry.1 > 30.0 && !entry.2 {
+                    entry.2 = true;
+                    if let Some(t) = &d.track {
+                        noted.push(t.clone());
+                    }
+                }
+            }
+        }
+        if self.settings.history && !noted.is_empty() {
+            let day = today();
+            for t in noted {
+                self.library.record_played(&day, t);
+            }
+            self.save_library();
+        }
+    }
+
     /// The app's CPU use in percent of one core, measured about once a second.
     pub(crate) fn cpu_percent(&mut self) -> f32 {
         let (at, was, _) = self.cpu;
@@ -962,4 +1002,38 @@ fn process_cpu_seconds() -> f64 {
         }
     }
     0.0
+}
+
+/// Today's date in the computer's own time zone, `YYYY-MM-DD`.
+fn today() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    #[cfg(unix)]
+    {
+        // SAFETY: localtime_r writes only into the struct it is given.
+        let t: libc::time_t = now as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+        }
+    }
+    // days since 1970 to a civil date (UTC)
+    let z = now.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+#[cfg(test)]
+mod date_tests {
+    #[test]
+    fn today_is_a_plain_iso_date() {
+        let d = super::today();
+        let p: Vec<&str> = d.split('-').collect();
+        assert_eq!((d.len(), p.len()), (10, 3), "{d}");
+        assert!(p[0].parse::<u32>().unwrap() >= 2026);
+    }
 }

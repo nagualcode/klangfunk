@@ -68,6 +68,8 @@ pub struct DeckHandle {
     last_load: Option<(String, std::time::Instant)>,
     /// A Spotify song asked for while the connection is coming back; it loads when it is up.
     pub pending: Option<Track>,
+    /// The song on the deck.
+    pub track: Option<Track>,
     /// The player of a connection that dropped while its song was in memory: it keeps
     /// playing that song to the end while the connection comes back (then it is let go).
     lame: Option<SpotifyDeck>,
@@ -155,6 +157,7 @@ impl DeckHandle {
                 self.active = Active::Spotify;
             }
         }
+        self.track = Some(t.clone());
         self.title = t.title.clone();
         self.artist = t.artist_line();
         self.cover_url = matches!(t.source, Source::Spotify { .. }).then(|| t.cover_url.clone()).flatten();
@@ -178,6 +181,7 @@ impl DeckHandle {
         self.active = Active::None;
         self.last_load = None;
         self.pending = None;
+        self.track = None;
         self.title.clear();
         self.artist.clear();
         self.cover_url = None;
@@ -250,6 +254,11 @@ impl DeckHandle {
             return None;
         }
         self.lame.as_ref().or(self.spotify.as_ref()).map(|s| s.complete())
+    }
+
+    /// When a song was last put on this deck.
+    pub fn last_load_at(&self) -> Option<std::time::Instant> {
+        self.last_load.as_ref().map(|(_, t)| *t)
     }
 
     /// Whether the connection is on its way back by itself (so a load can wait for it).
@@ -478,6 +487,7 @@ fn new_handle(idx: usize, slot_dir: Option<PathBuf>) -> (DeckHandle, Deck) {
         last_recover: None,
         last_load: None,
         pending: None,
+        track: None,
         lame: None,
     };
     (handle, deck)

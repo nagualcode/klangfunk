@@ -40,6 +40,9 @@ modules:
         path: ../..
         skip:
           - target
+          - dist
+          - spotifast
+          - session.txt
           - .git
           - build
           - .flatpak-builder

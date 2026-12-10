@@ -97,6 +97,88 @@ pub fn clip(p: &egui::Painter, text: &str, size: f32, max_w: f32) -> String {
 }
 
 /// What a transport button shows.
+/// The symbols that stand for buttons that used to carry words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Loop,
+    Clear,
+    Reverse,
+    Eject,
+    Headphones,
+    Search,
+    AddFiles,
+}
+
+fn draw_icon(p: &egui::Painter, icon: Icon, c: Pos2, ink: Color32) {
+    let st = Stroke::new(1.8, ink);
+    let poly = |pts: Vec<Pos2>| p.add(Shape::convex_polygon(pts, ink, Stroke::NONE));
+    match icon {
+        Icon::Loop => {
+            // an arc almost all the way round, with an arrow head at its end
+            let (a0, sweep, r) = (0.7f32, 4.7f32, 6.5f32);
+            let pts: Vec<Pos2> = (0..=20).map(|i| {
+                let a = a0 + sweep * i as f32 / 20.0;
+                c + vec2(a.cos(), a.sin()) * r
+            }).collect();
+            p.add(Shape::line(pts, st));
+            let a1 = a0 + sweep;
+            let (n, t) = (vec2(a1.cos(), a1.sin()), vec2(-a1.sin(), a1.cos()));
+            let e = c + n * r;
+            poly(vec![e + t * 5.0, e - t * 1.5 + n * 4.0, e - t * 1.5 - n * 4.0]);
+        }
+        Icon::Clear => {
+            p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], st);
+            p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], st);
+        }
+        Icon::Reverse => {
+            for dx in [-4.5f32, 4.5] {
+                poly(vec![c + vec2(dx + 4.0, -5.5), c + vec2(dx - 4.0, 0.0), c + vec2(dx + 4.0, 5.5)]);
+            }
+        }
+        Icon::Eject => {
+            poly(vec![c + vec2(0.0, -7.0), c + vec2(-6.5, 1.0), c + vec2(6.5, 1.0)]);
+            p.rect_filled(Rect::from_center_size(c + vec2(0.0, 5.5), vec2(13.0, 3.0)), 0.0, ink);
+        }
+        Icon::Headphones => {
+            let band: Vec<Pos2> = (0..=16).map(|i| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                c + vec2(a.cos() * 8.5, a.sin() * 8.5 + 2.0)
+            }).collect();
+            p.add(Shape::line(band, Stroke::new(2.0, ink)));
+            p.rect_filled(Rect::from_center_size(c + vec2(-8.5, 5.0), vec2(5.0, 8.0)), 0.0, ink);
+            p.rect_filled(Rect::from_center_size(c + vec2(8.5, 5.0), vec2(5.0, 8.0)), 0.0, ink);
+        }
+        Icon::Search => {
+            p.circle_stroke(c + vec2(-1.5, -1.5), 5.5, st);
+            p.line_segment([c + vec2(2.5, 2.5), c + vec2(7.5, 7.5)], Stroke::new(2.4, ink));
+        }
+        Icon::AddFiles => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(11.0, 15.0)), 0.0, Stroke::new(1.5, ink), StrokeKind::Inside);
+            p.line_segment([c + vec2(-3.0, 0.0), c + vec2(3.0, 0.0)], st);
+            p.line_segment([c + vec2(0.0, -3.0), c + vec2(0.0, 3.0)], st);
+        }
+    }
+}
+
+/// A square button with a symbol instead of words. `tip` is the hover text and what a screen reader says.
+pub fn icon_button(ui: &mut Ui, pal: &Pal, icon: Icon, tip: &str, on: bool, color: Color32, enabled: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
+    let fill = if on { color } else if resp.hovered() && enabled { pal.paper2 } else { pal.paper };
+    let ink = if on { theme::text_on(pal, color) } else if enabled { pal.ink } else { pal.soft_line };
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, fill);
+    p.rect_stroke(rect, 0.0, Stroke::new(1.0, if enabled { pal.ink } else { pal.soft_line }), StrokeKind::Inside);
+    draw_icon(p, icon, rect.center(), ink);
+    if resp.has_focus() {
+        focus_ring(p, pal, rect);
+    }
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tip));
+    if crate::learn::over(ui, pal, rect) {
+        return resp.with_new_rect(Rect::NOTHING);
+    }
+    resp.on_hover_text(tip)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Transport {
     /// Play (a triangle) or, while it plays, pause (two bars).
@@ -108,16 +190,16 @@ pub enum Transport {
 /// A big transport button, like the PLAY and CUE of a CDJ: the sign in the deck's
 /// colour and in relief (it sinks while pressed), with its name under it.
 pub fn transport_button(ui: &mut Ui, pal: &Pal, kind: Transport, color: Color32, enabled: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(68.0, 54.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(vec2(60.0, 46.0), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    p.rect_filled(rect, 0.0, if resp.hovered() && enabled { pal.paper2 } else { pal.paper });
-    p.rect_stroke(rect, 0.0, Stroke::new(1.0, if enabled { pal.ink } else { pal.soft_line }), StrokeKind::Inside);
+    // no frame and no caption: the shape says what it does (a faint tint shows the pointer is over it)
+    p.rect_filled(rect, 0.0, if resp.hovered() && enabled { pal.paper2 } else { Color32::TRANSPARENT });
     let down = enabled && resp.is_pointer_button_down_on();
     let rise = ui.ctx().animate_bool_with_time(resp.id.with("sink"), !down, 0.08);
     let p = ui.painter();
     let depth = if enabled { 5.0 * rise } else { 0.0 };
     let col = if enabled { color } else { pal.soft_line };
-    let c = rect.center() + vec2(0.0, -6.0);
+    let c = rect.center();
     let u = 12.0;
     match kind {
         Transport::Play { playing: true } => {
@@ -134,12 +216,11 @@ pub fn transport_button(ui: &mut Ui, pal: &Pal, kind: Transport, color: Color32,
             p.rect_filled(Rect::from_center_size(c + o, Vec2::splat(u * 1.7)), 0.0, cl);
         }),
     }
-    let (name, tip) = match kind {
-        Transport::Play { playing: true } => ("PAUSE", "Pause"),
-        Transport::Play { playing: false } => ("PLAY", "Play"),
-        Transport::Cue => ("CUE", "Stop and go back to the start of the song"),
+    let tip = match kind {
+        Transport::Play { playing: true } => "Pause",
+        Transport::Play { playing: false } => "Play",
+        Transport::Cue => "Stop and go back to the start of the song",
     };
-    p.text(pos2(rect.center().x, rect.bottom() - 8.0), Align2::CENTER_CENTER, name, FontId::proportional(10.5), if enabled { pal.ink_soft } else { pal.soft_line });
     if resp.has_focus() {
         focus_ring(p, pal, rect);
     }

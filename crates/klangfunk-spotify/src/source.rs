@@ -175,7 +175,9 @@ impl SpotifyDeck {
 
     /// A faixa inteira já está na memória: nada mais depende da rede.
     pub fn complete(&self) -> bool {
-        self.store.is_done() && self.store.frames() > 0
+        // the player says it decoded to the end AND the length is really there (a cut-short download stays orange)
+        let total = self.info.duration_secs.get() as f64 * SOURCE_RATE as f64;
+        self.store.is_done() && self.store.frames() > 0 && self.store.frames() as f64 >= total * 0.95
     }
 
     /// Esvazia o deck e devolve a memória.

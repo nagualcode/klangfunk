@@ -75,9 +75,17 @@ pub struct Library {
     pub playlists: Vec<Playlist>,
     #[serde(default)]
     next_playlist: u64,
+    /// What was played, one list per day (`YYYY-MM-DD`), in the order it was played.
+    #[serde(default)]
+    pub history: BTreeMap<String, Vec<Track>>,
 }
 
 impl Library {
+    /// Notes that `t` was played on `day`.
+    pub fn record_played(&mut self, day: &str, t: Track) {
+        self.history.entry(day.to_owned()).or_default().push(t);
+    }
+
     /// Adiciona ou atualiza (mesma id = mesma faixa, sem duplicar).
     pub fn add_track(&mut self, t: Track) {
         self.tracks.insert(t.id.clone(), t);
@@ -349,5 +357,20 @@ mod tests {
             assert_eq!(data_dir(Some("/home/ana".into()), None).unwrap(), PathBuf::from("/home/ana/.local/share/klangfunk"));
             assert_eq!(data_dir(None, Some("/x".into())).unwrap(), PathBuf::from("/x/klangfunk"));
         }
+    }
+
+    #[test]
+    fn history_keeps_one_list_per_day_in_play_order_and_survives_saving() {
+        let mut l = Library::default();
+        let t = |n: &str| Track::spotify(&format!("spotify:track:{n}"), n, &["x"], "", 1000);
+        l.record_played("2026-12-10", t("a"));
+        l.record_played("2026-12-10", t("b"));
+        l.record_played("2026-12-11", t("a"));
+        let p = std::env::temp_dir().join(format!("klangfunk-hist-{}.json", std::process::id()));
+        l.save(&p).unwrap();
+        let back = Library::load(&p).unwrap();
+        assert_eq!(back.history["2026-12-10"].iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(back.history.len(), 2);
+        let _ = std::fs::remove_file(p);
     }
 }
