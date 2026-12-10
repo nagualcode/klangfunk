@@ -1,0 +1,45 @@
+# Local build (x86_64):
+#   flatpak-builder --arch=x86_64 --user --install-deps-from=flathub --force-clean build com.jardimsonoro.KlangFunk.yml
+# The build step uses the network (cargo fetches crates). A Flathub submission needs
+# `cargo vendor` sources instead; see packaging/flatpak/README.md.
+app-id: com.jardimsonoro.KlangFunk
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: klangfunk
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # GPU for the window, and direct ALSA access so a multichannel USB interface
+  # (headphones on outputs 3+4) is visible, not only the sound server's mix
+  - --device=all
+  - --socket=pulseaudio
+  # Spotify (librespot, Web API and the browser sign-in on 127.0.0.1)
+  - --share=network
+  - --filesystem=xdg-music:ro
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/klangfunk/cargo
+modules:
+  - name: klangfunk
+    buildsystem: simple
+    build-commands:
+      - cargo build --profile dist --locked -p klangfunk
+      - install -Dm755 target/dist/klangfunk /app/bin/klangfunk
+      - install -Dm644 packaging/flatpak/com.jardimsonoro.KlangFunk.desktop /app/share/applications/com.jardimsonoro.KlangFunk.desktop
+      - install -Dm644 packaging/flatpak/com.jardimsonoro.KlangFunk.metainfo.xml /app/share/metainfo/com.jardimsonoro.KlangFunk.metainfo.xml
+      - install -Dm644 packaging/flatpak/com.jardimsonoro.KlangFunk.svg /app/share/icons/hicolor/scalable/apps/com.jardimsonoro.KlangFunk.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
+          - build
+          - .flatpak-builder

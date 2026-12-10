@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KlangFunk
+Comment=Mix two Spotify accounts on two decks
+Exec=klangfunk
+Icon=com.jardimsonoro.KlangFunk
+Terminal=false
+Categories=AudioVideo;Audio;Player;

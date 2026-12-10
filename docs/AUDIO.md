@@ -4,7 +4,7 @@
 
 **Shape.** The main card's callback drives the mixer. It also pushes the cue bus
 (pre-fader, per deck) into a lock-free queue at 44.1 kHz. The headphone card has
-its own stream whose callback runs `djcore::cue_reader::CueReader`: it reads the
+its own stream whose callback runs `klangfunk-core::cue_reader::CueReader`: it reads the
 queue at the card's own rate. Same idea as Mixxx (a clock-reference device plus
 FIFOs for the others); the difference is in how the drift is absorbed.
 
@@ -29,7 +29,7 @@ inside the audio callback. Modes trade delay for safety (long / short / none).
 | The delay grows ×1.25 after each underrun (cap 250 ms) | A machine or card that needs more ends up safe without a trip to the menu. The cost is one small glitch, not a stuck setting. |
 | The target is never below two device buffers | A big device buffer cannot be served by a tiny target. |
 
-**Verified** (`cargo test -p djcore cue_reader`, a simulation with two clocks):
+**Verified** (`cargo test -p klangfunk-core cue_reader`, a simulation with two clocks):
 10 simulated minutes at ±100 ppm, both directions (queue filling, queue
 draining), 44.1 → 44.1 kHz and 44.1 → 48 kHz: zero underruns, the queue stays
 between 500 and 4000 frames, and a 440 Hz sine comes out without a step larger
@@ -70,6 +70,6 @@ so it works with the waveform off.
 
 ## Project file
 
-`.djshuffle`: JSON with the library, the MIDI controller and assignments, and
+`.klangfunk`: JSON with the library, the MIDI controller and assignments, and
 the sound-card choices (device names, pairs, headphone delay). Logins are not in
 it. Unknown fields are ignored, so older files open in newer versions.

@@ -1198,56 +1198,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "djcore"
-version = "0.1.0"
-dependencies = [
- "symphonia",
-]
-
-[[package]]
-name = "djlibrary"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "djshuffle"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "djcore",
- "djlibrary",
- "djspotify",
- "eframe",
- "egui_kittest",
- "image",
- "midir",
- "rfd",
- "rustls 0.23.48",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "djspotify"
-version = "0.1.0"
-dependencies = [
- "djcore",
- "djlibrary",
- "librespot-core",
- "librespot-metadata",
- "librespot-oauth",
- "librespot-playback",
- "serde",
- "serde_json",
- "tokio",
- "ureq",
-]
-
-[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2635,6 +2585,56 @@ checksum = "0bb81a721ba76aa095b7f45deb180504f786904e56ca4b8e141f66eb89a78b75"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
+]
+
+[[package]]
+name = "klangfunk"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "eframe",
+ "egui_kittest",
+ "image",
+ "klangfunk-core",
+ "klangfunk-library",
+ "klangfunk-spotify",
+ "midir",
+ "rfd",
+ "rustls 0.23.48",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "klangfunk-core"
+version = "0.1.0"
+dependencies = [
+ "symphonia",
+]
+
+[[package]]
+name = "klangfunk-library"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "klangfunk-spotify"
+version = "0.1.0"
+dependencies = [
+ "klangfunk-core",
+ "klangfunk-library",
+ "librespot-core",
+ "librespot-metadata",
+ "librespot-oauth",
+ "librespot-playback",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ureq",
 ]
 
 [[package]]

@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=DJ Shuffle
-Comment=Mix two Spotify accounts on two decks
-Exec=djshuffle
-Icon=com.jardimsonoro.DJShuffle
-Terminal=false
-Categories=AudioVideo;Audio;Player;

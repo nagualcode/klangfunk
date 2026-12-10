@@ -1,4 +1,4 @@
-# DJ Shuffle: interface design
+# KlangFunk: interface design
 
 Two people, one mixer, two Spotify accounts. The interface is Bauhaus the way
 Tonsetzer is: flat paper, ink, a few pigments, circles, squares, quarters and
@@ -40,7 +40,7 @@ Controls: 28 pt minimum hit size on desktop, 44 for the transport.
 ## Layout (landscape, 1180 × 760 default, 900 × 600 minimum)
 
 ```
-┌─ DJ Shuffle ─────── ● Frederico  ■ Ana ───────────────── master ▬▬ ⚙ ─┐
+┌─ KlangFunk ─────── ● Frederico  ■ Ana ───────────────── master ▬▬ ⚙ ─┐
 │                                                                        │
 │   ● DECK A                    CROSSFADER              ■ DECK B         │
 │  ┌────────────┐   gain  eq        ◖●────────■◗      ┌────────────┐     │
@@ -134,7 +134,7 @@ The sidebar is an outline (`outline-views.md`): disclosure triangles,
   closed to new apps). Pitch is manual by ear.
 
 ## Menus and headphones (revision)
-- The top bar holds only the logo. Clicking "DJ Shuffle" opens the **app menu**: sound card (output device, main-mix pair, headphone route, headphone volume), the Spotify app (Client ID) and Reset.
+- The top bar holds only the logo. Clicking "KlangFunk" opens the **app menu**: sound card (output device, main-mix pair, headphone route, headphone volume), the Spotify app (Client ID) and Reset.
 - The shape before each deck's name (circle A, square B) opens the **deck menu**: player login (Connect, Cancel, Disconnect, Copy login from the other deck), library login (Sign in, Sign out) and "Sign out of everything".
 - Headphones: each deck has a CUE toggle (pre-fader, after trim and tone). One PHONES slider in the middle sets the volume. Route: off, a second stereo pair of the same card, or split mono (left = headphones, right = house).
 - Audio is cpal only (CoreAudio on macOS, ALSA/PipeWire/JACK on Linux); no platform-specific code in the mixer.
@@ -172,3 +172,13 @@ The sidebar is an outline (`outline-views.md`): disclosure triangles,
 ## Revision 8: MIDI learn, many controls and combinations
 - Learn mode now stays on until DONE: after a control is bound, the next one is chosen with another click (the controller was stuck waiting for the first control, so only one could be learned).
 - Combinations: holding a button on the controller while moving a knob or pressing another button stores "button + control" (shown as "N 40 + CC 21"). The combination wins while the button is down; the plain assignment works when it is not. A control keeps one assignment.
+
+## Revision 9: KlangFunk
+- The app and project are now **KlangFunk** (was DJ Shuffle). The old data folder is renamed on first start; `.djshuffle` projects still open. The Flatpak id is `com.jardimsonoro.KlangFunk`.
+- **Zoom ruler** against the right margin (button next to Search). It opens in place, follows a press or drag, and closes only on a click outside it (or Escape). The library panel takes its new height after the ruler closes.
+- **PLAY** does nothing on an empty deck, from the screen or the controller.
+- **Volume**: 0 dB is the middle of the fader (and of a controller knob), +12 dB at the top.
+- **Crossfader**: the whole transition happens within ±60% of the travel; the last 20% of the rail at each end is one channel only. Constant power inside it.
+- **The disc inside a loop** (or reversed) shows what is being heard.
+- **Position wheel** (MIDI learn on the record): four turns = 1/16 of the song, with a speed setting (0.25x to 4x). Relative CC, either around 64 or two's complement. Inside a loop it moves within the loop.
+- **MIDI learn**: a button pressed while learning waits; moving something else while holding it makes a combination, letting go alone binds the button. Right-click a control (or FORGET) removes its assignment.

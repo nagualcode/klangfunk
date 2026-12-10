@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/djcore", "crates/djlibrary", "crates/djshuffle", "crates/djspotify"]
+members = ["crates/klangfunk-core", "crates/klangfunk-library", "crates/klangfunk", "crates/klangfunk-spotify"]
 resolver = "3"
 
 [workspace.package]
@@ -11,7 +11,7 @@ authors = ["Jardim Sonoro", "nagualcode"]
 lto = "thin"
 codegen-units = 1
 
-# Production build: `cargo build --profile dist -p djshuffle`
+# Production build: `cargo build --profile dist -p klangfunk`
 # fat LTO + one codegen unit + stripped symbols; panics still unwind
 # (a panic inside a background task must not take the whole app down).
 [profile.dist]

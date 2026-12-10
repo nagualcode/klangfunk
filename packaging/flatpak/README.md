@@ -8,8 +8,8 @@ limactl start flat
 limactl shell flat -- sudo apt-get install -y flatpak flatpak-builder
 limactl shell flat -- flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 limactl shell flat -- flatpak-builder --arch=x86_64 --user --install-deps-from=flathub --force-clean \
-  --disable-rofiles-fuse --repo=$HOME/fb/repo $HOME/fb/build packaging/flatpak/com.jardimsonoro.DJShuffle.yml
-limactl shell flat -- flatpak build-bundle --arch=x86_64 $HOME/fb/repo DJShuffle-x86_64.flatpak com.jardimsonoro.DJShuffle
+  --disable-rofiles-fuse --repo=$HOME/fb/repo $HOME/fb/build packaging/flatpak/com.jardimsonoro.KlangFunk.yml
+limactl shell flat -- flatpak build-bundle --arch=x86_64 $HOME/fb/repo KlangFunk-x86_64.flatpak com.jardimsonoro.KlangFunk
 ```
 
 Notes
