@@ -22,9 +22,60 @@ pub fn crossfade_gains(x: f32) -> (f32, f32) {
     (t.cos(), t.sin())
 }
 
+/// The crossfader's curve: how the two channels share the travel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Curve {
+    /// Constant power within the middle 60%; the ends are one channel only.
+    #[default]
+    Blend,
+    /// Constant power over the whole travel: the longest, softest transition.
+    Smooth,
+    /// Gains move in straight lines: a little quieter in the middle.
+    Linear,
+    /// Both channels full in the middle; each fades only past it (the "mix" curve).
+    Dipless,
+    /// The scratch curve: each channel is full almost to the other end, then cuts.
+    Cut,
+}
+
+impl Curve {
+    /// (curve, the name it is saved as, the name on screen)
+    pub const ALL: [(Curve, &'static str, &'static str); 5] = [
+        (Curve::Blend, "blend", "Blend"),
+        (Curve::Smooth, "smooth", "Constant power"),
+        (Curve::Linear, "linear", "Linear"),
+        (Curve::Dipless, "dipless", "Mix (no dip)"),
+        (Curve::Cut, "cut", "Scratch cut"),
+    ];
+
+    pub fn from_id(id: &str) -> Self {
+        Self::ALL.iter().find(|c| c.1 == id).map(|c| c.0).unwrap_or_default()
+    }
+
+    /// Gains (A, B) at crossfader position `x`, -1 (only A) to 1 (only B).
+    pub fn gains(self, x: f32) -> (f32, f32) {
+        let x = x.clamp(-1.0, 1.0);
+        let t = (x + 1.0) * 0.5;
+        let power = |t: f32| {
+            let a = t * std::f32::consts::FRAC_PI_2;
+            // the ends are exactly silent (cos of a rounded π/2 is not quite zero)
+            (if t >= 1.0 { 0.0 } else { a.cos() }, a.sin())
+        };
+        match self {
+            Curve::Blend => crossfade_gains(x),
+            Curve::Smooth => power(t),
+            Curve::Linear => (1.0 - t, t),
+            Curve::Dipless => ((2.0 * (1.0 - t)).min(1.0), (2.0 * t).min(1.0)),
+            Curve::Cut => (((1.0 - t) / 0.05).min(1.0), (t / 0.05).min(1.0)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MixerParams {
     pub crossfader: AtomicF32,
+    /// Index into `Curve::ALL`.
+    pub curve: std::sync::atomic::AtomicU32,
     pub master_db: AtomicF32,
     pub peak: AtomicF32,
     /// Headphone volume, in dB.
@@ -33,10 +84,21 @@ pub struct MixerParams {
     pub bands: [AtomicF32; crate::analyzer::BANDS],
 }
 
+impl MixerParams {
+    pub fn curve(&self) -> Curve {
+        Curve::ALL.get(self.curve.load(Relaxed) as usize).map(|c| c.0).unwrap_or_default()
+    }
+
+    pub fn set_curve(&self, c: Curve) {
+        self.curve.store(Curve::ALL.iter().position(|x| x.0 == c).unwrap_or(0) as u32, Relaxed);
+    }
+}
+
 impl Default for MixerParams {
     fn default() -> Self {
         Self {
             crossfader: AtomicF32::new(0.0),
+            curve: Default::default(),
             master_db: AtomicF32::new(0.0),
             peak: AtomicF32::new(0.0),
             cue_db: AtomicF32::new(-6.0),
@@ -101,6 +163,9 @@ pub struct Mixer {
     mono: Vec<f32>,
     buf: [Vec<f32>; 8],
     xf: (f32, f32),
+    /// The preview deck: heard only in the headphones, never in the main mix.
+    pub preview: Option<Deck>,
+    pbuf: [Vec<f32>; 4],
 }
 
 /// Limitador suave: transparente até 0,8, assintótico em 1,0.
@@ -112,7 +177,7 @@ fn soft_clip(x: f32) -> f32 {
 
 impl Mixer {
     pub fn new(decks: [Deck; 2], params: Arc<MixerParams>) -> Self {
-        Self { decks, params, route: Route::default(), cue_tx: None, cue_scratch: vec![0.0; MAX_FRAMES * 2], analyzer: crate::analyzer::Analyzer::new(48_000), was_listening: false, mono: vec![0.0; MAX_FRAMES], buf: std::array::from_fn(|_| vec![0.0; MAX_FRAMES]), xf: crossfade_gains(0.0) }
+        Self { decks, params, route: Route::default(), cue_tx: None, cue_scratch: vec![0.0; MAX_FRAMES * 2], analyzer: crate::analyzer::Analyzer::new(48_000), was_listening: false, mono: vec![0.0; MAX_FRAMES], buf: std::array::from_fn(|_| vec![0.0; MAX_FRAMES]), xf: crossfade_gains(0.0), preview: None, pbuf: std::array::from_fn(|_| vec![0.0; MAX_FRAMES]) }
     }
 
     pub fn deck_params(&self) -> [Arc<DeckParams>; 2] {
@@ -121,7 +186,7 @@ impl Mixer {
 
     /// The sound card changed its sample rate.
     pub fn set_rate(&mut self, rate: u32) {
-        for d in &mut self.decks {
+        for d in self.decks.iter_mut().chain(self.preview.as_mut()) {
             d.set_rate(rate);
         }
         self.analyzer.set_rate(rate);
@@ -132,6 +197,7 @@ impl Mixer {
         let channels = channels.max(1);
         let route = self.route;
         let cue_on = [self.decks[0].params.cue.load(Relaxed), self.decks[1].params.cue.load(Relaxed)];
+        let preview_cue = self.preview.as_ref().is_some_and(|p| p.params.cue.load(Relaxed));
         let mut peak = 0f32;
         let listening = self.decks.iter().any(|d| d.params.play.load(Relaxed)) || self.params.peak.get() > 1e-4;
         for chunk in out.chunks_mut(MAX_FRAMES * channels) {
@@ -139,7 +205,15 @@ impl Mixer {
             let [al, ar, bl, br, acl, acr, bcl, bcr] = &mut self.buf;
             self.decks[0].process(&mut al[..frames], &mut ar[..frames], &mut acl[..frames], &mut acr[..frames]);
             self.decks[1].process(&mut bl[..frames], &mut br[..frames], &mut bcl[..frames], &mut bcr[..frames]);
-            let target = crossfade_gains(self.params.crossfader.get());
+            let [pl, pr, pcl, pcr] = &mut self.pbuf;
+            match &mut self.preview {
+                Some(p) => p.process(&mut pl[..frames], &mut pr[..frames], &mut pcl[..frames], &mut pcr[..frames]),
+                None => {
+                    pcl[..frames].fill(0.0);
+                    pcr[..frames].fill(0.0);
+                }
+            }
+            let target = self.params.curve().gains(self.params.crossfader.get());
             let master = db_to_gain(self.params.master_db.get());
             let cue_gain = db_to_gain(self.params.cue_db.get());
             let (x0, x1) = self.xf;
@@ -162,6 +236,10 @@ impl Mixer {
                 if cue_on[1] {
                     cl += bcl[i];
                     cr += bcr[i];
+                }
+                if preview_cue {
+                    cl += pcl[i];
+                    cr += pcr[i];
                 }
                 let (cl, cr) = (soft_clip(cl * cue_gain), soft_clip(cr * cue_gain));
                 if to_device {
@@ -226,6 +304,19 @@ mod tests {
         let (a, b) = crossfade_gains(0.0);
         assert!((a - 0.7071).abs() < 1e-3 && (b - 0.7071).abs() < 1e-3);
         assert_eq!(crossfade_gains(5.0), crossfade_gains(1.0));
+        // every curve: one channel only at each end, and A only ever goes down as B goes up
+        for (curve, id, _) in Curve::ALL {
+            assert_eq!(Curve::from_id(id), curve);
+            let (l, r) = (curve.gains(-1.0), curve.gains(1.0));
+            assert!((l.0 - 1.0).abs() < 1e-5 && l.1.abs() < 1e-5, "{id} {l:?}");
+            assert!((r.1 - 1.0).abs() < 1e-5 && r.0.abs() < 1e-5, "{id} {r:?}");
+            for i in 1..=40 {
+                let (p, q) = (curve.gains(-1.0 + (i - 1) as f32 * 0.05), curve.gains(-1.0 + i as f32 * 0.05));
+                assert!(q.0 <= p.0 + 1e-5 && q.1 >= p.1 - 1e-5, "{id} at {i}");
+            }
+        }
+        assert_eq!(Curve::Dipless.gains(0.0), (1.0, 1.0));
+        assert_eq!((Curve::Cut.gains(0.8).0, Curve::Cut.gains(-0.8).1), (1.0, 1.0));
         // the other channel is gone well before the end of the rail
         assert!(crossfade_gains(-CROSSFADE_REACH).1.abs() < 1e-6);
         assert!(crossfade_gains(CROSSFADE_REACH).0.abs() < 1e-6);
@@ -336,5 +427,23 @@ mod tests {
         let secs = 20.0;
         println!("render: {:.2} ms per second of audio = {:.2}% of one core (source rate {SOURCE_RATE})", spent.as_secs_f64() * 1000.0 / secs, spent.as_secs_f64() / secs * 100.0);
         let _ = (&mut out, &m.params);
+    }
+
+    #[test]
+    fn the_preview_is_heard_only_in_the_headphones() {
+        use crate::{SOURCE_RATE, ring::ring};
+        let mut m = mixer_with(0.0, 0.0);
+        let (tx, rx) = ring();
+        tx.push(&vec![0.2; 2 * 8192]);
+        let params = Arc::new(DeckParams::default());
+        params.play.store(true, Relaxed);
+        params.cue.store(true, Relaxed);
+        m.preview = Some(Deck::new(rx, params, SOURCE_RATE));
+        m.params.cue_db.set(0.0);
+        m.route = Route { master_pair: 0, cue: CueRoute::Pair(1) };
+        let out = settle(&mut m, 4);
+        let last = &out[out.len() - 4..];
+        assert!(last[0].abs() < 0.02 && last[1].abs() < 0.02, "silent in the main mix: {last:?}");
+        assert!(last[2] > 0.15 && last[3] > 0.15, "heard in the headphones: {last:?}");
     }
 }

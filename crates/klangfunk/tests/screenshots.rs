@@ -49,8 +49,9 @@ fn screenshots() {
     shoot_menu("playlist_delete", Vec2::new(1240.0, 800.0), false, "playlist-delete");
     shoot_menu("playlist_rename", Vec2::new(1240.0, 800.0), true, "playlist-rename");
     shoot_menu("zoom200", Vec2::new(1240.0, 800.0), false, "zoom");
+    shoot_menu("leds", Vec2::new(1240.0, 800.0), false, "leds");
     shoot_menu("learn", Vec2::new(1240.0, 800.0), false, "learn");
-    shoot_menu("menu_app", Vec2::new(1240.0, 900.0), false, "app");
+    shoot_menu("menu_app", Vec2::new(1240.0, 1300.0), false, "app");
     shoot_menu("menu_deck_a", Vec2::new(1240.0, 800.0), false, "deck-a");
     shoot_menu("menu_deck_b_dark", Vec2::new(1240.0, 800.0), true, "deck-b");
     shoot_full("linux_hidpi", Vec2::new(1280.0, 720.0), false, "", 2.0);

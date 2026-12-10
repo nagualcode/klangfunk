@@ -8,6 +8,8 @@ mod decks;
 mod demo;
 mod engine;
 mod learn;
+mod ledpanel;
+mod leds;
 mod menus;
 mod midi;
 mod project;

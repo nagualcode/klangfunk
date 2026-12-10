@@ -26,18 +26,24 @@ pub struct Settings {
     pub cue_delay_ms: u32,
     /// Text size of the library (the lists), 0.5..3.0: for reading it from across a room.
     pub library_zoom: f32,
+    /// The crossfader curve (see `Curve::ALL`).
+    pub crossfader_curve: String,
     /// How far the MIDI wheel moves the song: 1.0 = four turns for 1/16 of it.
     pub wheel_speed: f32,
     /// Draw the waveform of Spotify songs on the disc (off by default: it costs CPU while the stream decodes).
     pub spotify_wave: bool,
+    /// One Spotify login per deck. Off (the default): one login feeds both decks.
+    pub two_logins: bool,
     /// The MIDI controller (port name) and what its controls move.
     pub midi_input: String,
     pub midi_map: Vec<crate::midi::Binding>,
+    /// The controller's lights: which LED shows what.
+    pub leds: Vec<crate::leds::Led>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { web_client_id: String::new(), collapsed: vec![], output_device: String::new(), master_pair: 0, cue_mode: "off".into(), cue_pair: 1, cue_db: -6.0, cue_device: String::new(), cue_delay_ms: 40, library_zoom: 1.0, wheel_speed: 1.0, spotify_wave: false, midi_input: String::new(), midi_map: vec![] }
+        Self { web_client_id: String::new(), collapsed: vec![], output_device: String::new(), master_pair: 0, cue_mode: "off".into(), cue_pair: 1, cue_db: -6.0, cue_device: String::new(), cue_delay_ms: 40, library_zoom: 1.0, crossfader_curve: "blend".into(), wheel_speed: 1.0, spotify_wave: false, two_logins: false, midi_input: String::new(), midi_map: vec![], leds: vec![] }
     }
 }
 

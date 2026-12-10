@@ -212,6 +212,30 @@ impl WebApi {
         .map_err(|e| WebError::Http(e.to_string()))?
     }
 
+    /// Busca faixas, álbuns e artistas no catálogo.
+    pub async fn search_all(&self, query: &str) -> Result<Found, WebError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Found::default());
+        }
+        let json = self.get("https://api.spotify.com/v1/search", &[("q", query), ("type", "track,album,artist"), ("limit", &SEARCH_LIMIT.to_string())]).await?;
+        Ok(parse_found(&json))
+    }
+
+    /// As faixas de um álbum (com o nome e a capa do álbum).
+    pub async fn album_tracks(&self, id: &str) -> Result<Vec<Track>, WebError> {
+        let json = self.get(&format!("https://api.spotify.com/v1/albums/{id}"), &[]).await?;
+        Ok(parse_album(&json))
+    }
+
+    /// As faixas mais tocadas de um artista: uma busca pelo nome, que não depende de
+    /// endpoints que o Spotify tira de apps novos.
+    pub async fn artist_tracks(&self, name: &str) -> Result<Vec<Track>, WebError> {
+        let q = format!("artist:\"{}\"", name.replace('"', ""));
+        let json = self.get("https://api.spotify.com/v1/search", &[("q", &q), ("type", "track"), ("limit", &SEARCH_LIMIT.to_string())]).await?;
+        Ok(parse_search(&json).into_iter().filter(|t| t.artists.iter().any(|a| a.eq_ignore_ascii_case(name))).collect())
+    }
+
     /// Busca faixas no catálogo.
     pub async fn search(&self, query: &str) -> Result<Vec<Track>, WebError> {
         let query = query.trim();
@@ -367,6 +391,64 @@ pub fn parse_search(json: &Value) -> Vec<Track> {
     json["tracks"]["items"].as_array().map(|items| items.iter().filter_map(track_from).collect()).unwrap_or_default()
 }
 
+/// Um álbum ou artista achado na busca.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub id: String,
+    pub name: String,
+    /// Do álbum: o artista; do artista: vazio.
+    pub by: String,
+}
+
+/// O que uma busca achou.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub tracks: Vec<Track>,
+    pub albums: Vec<Hit>,
+    pub artists: Vec<Hit>,
+}
+
+fn hits(json: &Value, key: &str) -> Vec<Hit> {
+    json[key]["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|a| {
+                    let by = a["artists"].as_array().map(|x| x.iter().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                    Some(Hit { id: a["id"].as_str()?.to_owned(), name: a["name"].as_str()?.to_owned(), by })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Resposta de `/v1/search?type=track,album,artist`.
+pub fn parse_found(json: &Value) -> Found {
+    Found { tracks: parse_search(json), albums: hits(json, "albums"), artists: hits(json, "artists") }
+}
+
+/// Resposta de `/v1/albums/{id}`: as faixas, com o álbum posto em cada uma.
+pub fn parse_album(json: &Value) -> Vec<Track> {
+    let album = json["name"].as_str().unwrap_or("");
+    let cover = smallest_cover(&json["images"]);
+    json["tracks"]["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|t| {
+                    let uri = t["uri"].as_str().filter(|u| u.starts_with("spotify:track:"))?;
+                    let artists: Vec<&str> = t["artists"].as_array()?.iter().filter_map(|a| a["name"].as_str()).collect();
+                    let mut track = Track::spotify(uri, t["name"].as_str()?, &artists, album, t["duration_ms"].as_u64().unwrap_or(0) as u32);
+                    track.cover_url = cover.clone();
+                    Some(track)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The URL of the smallest album image (Spotify lists 640, 300 and 64 px; the
 /// deck only needs the 64 px one). Without widths the last one is taken.
 fn smallest_cover(images: &Value) -> Option<String> {
@@ -465,5 +547,19 @@ mod tests {
         api.logout();
         assert!(!path.exists() && !api.is_logged_in());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parses_albums_artists_and_album_tracks() {
+        let j = json!({"tracks": {"items": []},
+            "albums": {"items": [{"id": "a1", "name": "Elis & Tom", "artists": [{"name": "Elis Regina"}, {"name": "Tom Jobim"}]}, {"name": "no id"}]},
+            "artists": {"items": [{"id": "r1", "name": "Elis Regina"}]}});
+        let f = parse_found(&j);
+        assert_eq!(f.albums, vec![Hit { id: "a1".into(), name: "Elis & Tom".into(), by: "Elis Regina, Tom Jobim".into() }]);
+        assert_eq!(f.artists[0].name, "Elis Regina");
+        let album = json!({"name": "Elis & Tom", "images": [{"url": "https://i/1.jpg", "width": 64}],
+            "tracks": {"items": [{"uri": "spotify:track:9", "name": "Águas", "duration_ms": 1000, "artists": [{"name": "Elis Regina"}]}]}});
+        let t = parse_album(&album);
+        assert_eq!((t[0].album.as_str(), t[0].cover_url.as_deref()), ("Elis & Tom", Some("https://i/1.jpg")));
     }
 }

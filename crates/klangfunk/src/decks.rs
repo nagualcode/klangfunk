@@ -9,7 +9,7 @@ use klangfunk_core::{
     SOURCE_RATE,
     deck::{LOOP_CLEAR, LOOP_SET_A, LOOP_SET_B, LOOP_TOGGLE, NO_LOOP, PITCH_RANGE},
     dsp::{volume_db_to_fader, volume_fader_to_gain, volume_gain_to_fader, eq_db_to_fader, eq_fader_to_db},
-    mixer::{MixerParams, crossfade_gains},
+    mixer::MixerParams,
 };
 use eframe::egui::{self, RichText, Ui, vec2};
 use std::{f32::consts::TAU, sync::atomic::Ordering::Relaxed};
@@ -80,6 +80,7 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
     // the disc stays on the outer edge; the mixing controls gather at the centre
     let gap = (ui.available_width() - disc_w.max(200.0) - controls_w).max(0.0);
     let d_id = |c: &str| format!("d{slot}.{c}");
+    let mut unload = false;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         for s in sections {
@@ -97,6 +98,11 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                         let lv = widgets::LoopView { a: frac(p.loop_a.load(Relaxed)), b: frac(p.loop_b.load(Relaxed)), on: p.loop_on.load(Relaxed) };
                         let out = ui.vertical_centered(|ui| widgets::disc(ui, pal, disc_w, color, progress, angle, loaded, &label, &d.wave, lv, art)).inner;
                         crate::learn::control(ui, pal, out.rect, &d_id("wheel"));
+                        // a dot in the middle of the disc: orange while the Spotify song is still coming into memory, green once all of it is
+                        if let Some(done) = d.download_state() {
+                            let c = if done { egui::Color32::from_rgb(46, 160, 80) } else { egui::Color32::from_rgb(235, 140, 30) };
+                            ui.painter().circle(out.rect.center(), 5.0, c, egui::Stroke::new(1.5, pal.paper));
+                        }
                         if !crate::learn::active() {
                             if let Some(f) = out.seek {
                                 d.seek(f as f64 * dur);
@@ -106,6 +112,9 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                         let w = ui.available_width();
                         let title = if d.title.is_empty() { "Empty deck".to_owned() } else { d.title.clone() };
                         ui.label(RichText::new(widgets::clip(ui.painter(), &title, 15.0, w)).size(15.0).strong().color(if d.title.is_empty() { pal.ink_soft } else { pal.ink }));
+                        if d.pending.is_some() || (d.spotify.is_none() && d.recovering()) {
+                            ui.label(RichText::new("Reconnecting to Spotify…").size(11.0).color(pal.signal_text));
+                        }
                         let artist = if d.artist.is_empty() && !d.title.is_empty() { "Local file".to_owned() } else { d.artist.clone() };
                         ui.label(RichText::new(widgets::clip(ui.painter(), &artist, 13.0, w)).color(pal.ink_soft));
                         ui.label(RichText::new(format!("{} / {}", fmt_time(pos), fmt_time(dur))).monospace().color(pal.ink_soft));
@@ -124,9 +133,9 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                         let (a_set, b_set) = (lv.a.is_some(), lv.b.is_some());
                         // loop: A and B mark the start and end of what is heard; LOOP plays it; CLR forgets it
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.spacing_mut().item_spacing.x = 2.0;
                             let lc = |ui: &mut Ui, label: &str, id: &str, on: bool, enabled: bool, cmd: u32| {
-                                if crate::learn::with(&d_id(id), || widgets::caps_button_w(ui, pal, label, on, color, enabled, 6.0)).clicked() {
+                                if crate::learn::with(&d_id(id), || widgets::caps_button_w(ui, pal, label, on, color, enabled, 4.5)).clicked() {
                                     p.loop_cmd.store(cmd, Relaxed);
                                 }
                             };
@@ -135,8 +144,12 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                             lc(ui, "Loop", "loop_on", lv.on, a_set && b_set, LOOP_TOGGLE);
                             lc(ui, "Clr", "loop_clear", false, a_set, LOOP_CLEAR);
                             let rev = p.rev.load(Relaxed);
-                            if crate::learn::with(&d_id("rev"), || widgets::caps_button_w(ui, pal, "Rev", rev, color, loaded, 6.0)).clicked() {
+                            if crate::learn::with(&d_id("rev"), || widgets::caps_button_w(ui, pal, "Rev", rev, color, loaded, 4.5)).clicked() {
                                 p.rev.store(!rev, Relaxed);
+                            }
+                            // takes the song off the deck; not while it plays
+                            if crate::learn::with(&d_id("unload"), || widgets::caps_button_w(ui, pal, "Eject", false, color, loaded && !playing, 4.5)).clicked() {
+                                unload = true;
                             }
                         });
                         if d.info().failed.load(Relaxed) {
@@ -199,12 +212,15 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
             }
         }
     });
+    if unload {
+        let _ = d.unload();
+    }
     mark_hit
 }
 
 /// The middle: the master spectrum, the headphone volume and the one crossfader,
 /// with each deck's headphone button at its end of the rail.
-pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<klangfunk_core::deck::DeckParams>; 2], underruns: u32, device: &str, cue_ready: bool) {
+pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<klangfunk_core::deck::DeckParams>; 2], underruns: u32, device: &str, cue_ready: bool, cpu: f32, audio_load: f32) {
     ui.vertical_centered(|ui| {
         // post-mixer, so what you see is what leaves: every band's level along the whole spectrum
         widgets::caption(ui, pal, "Main mix");
@@ -225,7 +241,7 @@ pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<k
         let side = 44.0;
         let (row, _) = ui.allocate_exact_size(vec2(total, 120.0), egui::Sense::hover());
         let mid = egui::Rect::from_min_max(egui::pos2(row.left() + side, row.top()), egui::pos2(row.right() - side, row.bottom()));
-        let gains = crossfade_gains(x);
+        let gains = m.curve().gains(x);
         if ui.scope_builder(egui::UiBuilder::new().max_rect(mid), |ui| crate::learn::with("mixer.crossfader", || widgets::crossfader(ui, pal, &mut x, gains, mid.width()))).inner {
             m.crossfader.set(x);
         }
@@ -244,6 +260,8 @@ pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<k
         if !device.is_empty() {
             ui.label(RichText::new(device).size(11.0).color(pal.ink_soft));
         }
+        // small and quiet: the app's CPU, and how full the audio blocks are (near 100 % is when it drops out)
+        ui.label(RichText::new(format!("CPU {:.0}% · audio {:.0}%", cpu, audio_load * 100.0)).size(10.0).color(if audio_load > 0.7 { pal.signal_text } else { pal.ink_soft }));
         if underruns > 0 {
             ui.label(RichText::new(format!("{underruns} buffer gaps")).size(11.0).color(pal.signal_text));
         }

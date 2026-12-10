@@ -78,6 +78,16 @@ pub enum Event {
     Start(usize),
     /// A control was just learned.
     Learned,
+    /// Load the song selected in the list on deck `slot`.
+    Load(usize),
+    /// Play the selected song in the headphones only (again: stop).
+    Preview,
+    /// Take the song off deck `slot` (refused while it plays).
+    Unload(usize),
+    /// Move the selection in the list by this many songs.
+    Browse(i32),
+    /// In the LED panel: this button's light should show this.
+    LedPicked(String, Key),
 }
 
 /// Every control a controller can move: (id, label), in the order of the menu.
@@ -104,6 +114,14 @@ pub fn controls() -> Vec<(String, String)> {
     }
     v.push(("mixer.crossfader".into(), "Crossfader".into()));
     v.push(("mixer.phones".into(), "Headphone volume".into()));
+    v.push(("d0.load".into(), "Load selected song on deck A".into()));
+    v.push(("d1.load".into(), "Load selected song on deck B".into()));
+    v.push(("d0.unload".into(), "Unload deck A".into()));
+    v.push(("d1.unload".into(), "Unload deck B".into()));
+    v.push(("library.preview".into(), "Library: preview the selected song in the headphones".into()));
+    v.push(("library.up".into(), "Library: previous song".into()));
+    v.push(("library.down".into(), "Library: next song".into()));
+    v.push(("library.browse".into(), "Library: browse wheel".into()));
     v
 }
 
@@ -113,11 +131,11 @@ pub fn label_of(id: &str) -> String {
 
 /// A knob or fader (follows the controller's value) as opposed to a button (acts on a press).
 fn is_button(id: &str) -> bool {
-    matches!(id.split_once('.').map(|(_, c)| c), Some("play" | "cue" | "rev" | "loop_a" | "loop_b" | "loop_on" | "loop_clear" | "start"))
+    matches!(id.split_once('.').map(|(_, c)| c), Some("play" | "cue" | "rev" | "loop_a" | "loop_b" | "loop_on" | "loop_clear" | "start" | "load" | "unload" | "up" | "down" | "preview"))
 }
 
 fn is_wheel(id: &str) -> bool {
-    id.ends_with(".wheel")
+    id.ends_with(".wheel") || id == "library.browse"
 }
 
 /// The ticks of an endless wheel from one CC value. Controllers send them in one of
@@ -130,6 +148,9 @@ pub fn wheel_ticks(val: u8) -> i32 {
         _ => val as i32 - 128,
     }
 }
+
+/// Ticks of the browse wheel for one song down the list.
+pub const TICKS_PER_SONG: i32 = 6;
 
 pub struct Shared {
     pub bindings: Mutex<Vec<Binding>>,
@@ -147,6 +168,10 @@ pub struct Shared {
     pending: Mutex<Option<Key>>,
     /// Wheel ticks per deck that the interface has not applied yet.
     wheel: [AtomicI32; 2],
+    /// Ticks of the browse wheel not yet worth a whole song.
+    browse: AtomicI32,
+    /// The LED panel is waiting for a button, to give its light this to show.
+    led_pick: Mutex<Option<String>>,
     ctx: Mutex<Option<eframe::egui::Context>>,
 }
 
@@ -156,7 +181,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     pub fn new(decks: [Arc<DeckParams>; 2], mixer: Arc<MixerParams>) -> Arc<Self> {
-        Arc::new(Self { bindings: Mutex::new(vec![]), learning: Mutex::new(None), events: Mutex::new(vec![]), last: Mutex::new(String::new()), decks, mixer, held: Mutex::new(HashSet::new()), down: Mutex::new(vec![]), pending: Mutex::new(None), wheel: Default::default(), ctx: Mutex::new(None) })
+        Arc::new(Self { bindings: Mutex::new(vec![]), learning: Mutex::new(None), events: Mutex::new(vec![]), last: Mutex::new(String::new()), decks, mixer, held: Mutex::new(HashSet::new()), down: Mutex::new(vec![]), pending: Mutex::new(None), wheel: Default::default(), browse: Default::default(), led_pick: Mutex::new(None), ctx: Mutex::new(None) })
     }
 
     pub fn set_ctx(&self, ctx: &eframe::egui::Context) {
@@ -177,6 +202,15 @@ impl Shared {
     pub fn learn(&self, control: Option<String>) {
         *lock(&self.pending) = None;
         *lock(&self.learning) = control;
+    }
+
+    /// Waits for the next button pressed, for the LED panel (`None` stops waiting).
+    pub fn pick_led(&self, light: Option<String>) {
+        *lock(&self.led_pick) = light;
+    }
+
+    pub fn picking_led(&self) -> Option<String> {
+        lock(&self.led_pick).clone()
     }
 
     /// Removes the assignment of one control.
@@ -223,8 +257,13 @@ impl Shared {
         if !release {
             *lock(&self.last) = format!("{} · channel {}", key.tag(), ch + 1);
         }
+        // the LED panel takes the next button pressed (it does not play or move anything)
+        let button_press = (kind == Kind::Note && val > 0) || (kind == Kind::Cc && val == 127);
+        let picked = if button_press { lock(&self.led_pick).take() } else { None };
         let learning = lock(&self.learning).clone();
-        if let Some(control) = learning {
+        if let Some(light) = picked {
+            lock(&self.events).push(Event::LedPicked(light, key));
+        } else if let Some(control) = learning {
             self.learn_message(control, key, val);
         } else if !release {
             let down = lock(&self.down).clone();
@@ -289,6 +328,17 @@ impl Shared {
 
     fn apply(&self, control: &str, kind: Kind, ch: u8, num: u8, val: u8) {
         let f = val as f32 / 127.0;
+        if control == "library.browse" {
+            if kind == Kind::Cc {
+                let total = self.browse.fetch_add(wheel_ticks(val), Relaxed) + wheel_ticks(val);
+                let songs = total / TICKS_PER_SONG;
+                if songs != 0 {
+                    self.browse.fetch_sub(songs * TICKS_PER_SONG, Relaxed);
+                    lock(&self.events).push(Event::Browse(songs));
+                }
+            }
+            return;
+        }
         if is_wheel(control) {
             let slot = if control.starts_with("d1.") { 1 } else { 0 };
             if kind == Kind::Cc {
@@ -341,6 +391,15 @@ impl Shared {
 
     fn press(&self, control: &str) {
         let Some((scope, name)) = control.split_once('.') else { return };
+        if scope == "library" {
+            match name {
+                "up" => lock(&self.events).push(Event::Browse(-1)),
+                "down" => lock(&self.events).push(Event::Browse(1)),
+                "preview" => lock(&self.events).push(Event::Preview),
+                _ => {}
+            }
+            return;
+        }
         let Some(slot) = scope.strip_prefix('d').and_then(|s| s.parse::<usize>().ok()).filter(|s| *s < 2) else { return };
         let p = &self.decks[slot];
         let flip = |b: &std::sync::atomic::AtomicBool| b.store(!b.load(Relaxed), Relaxed);
@@ -354,6 +413,8 @@ impl Shared {
             "loop_on" => p.loop_cmd.store(LOOP_TOGGLE, Relaxed),
             "loop_clear" => p.loop_cmd.store(LOOP_CLEAR, Relaxed),
             "start" => lock(&self.events).push(Event::Start(slot)),
+            "load" => lock(&self.events).push(Event::Load(slot)),
+            "unload" => lock(&self.events).push(Event::Unload(slot)),
             _ => {}
         }
     }
@@ -442,7 +503,7 @@ mod tests {
         let b = s.bindings();
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].control, "d0.treble");
-        assert!(controls().iter().all(|(id, _)| !id.is_empty()) && controls().len() == 28);
+        assert!(controls().iter().all(|(id, _)| !id.is_empty()) && controls().len() == 36);
     }
 }
 
@@ -509,6 +570,47 @@ mod combo_tests {
         s.forget("d0.play");
         assert_eq!(s.bindings().len(), 1);
         assert_eq!(s.bindings()[0].control, "d0.rev");
+    }
+
+    #[test]
+    fn the_led_panel_takes_the_next_button_and_nothing_plays() {
+        let s = shared();
+        s.set_bindings(vec![Binding { control: "d0.cue".into(), kind: Kind::Note, ch: 1, num: 12, modifier: None }]);
+        s.pick_led(Some("d0.phones".into()));
+        s.handle(&[0xB0, 5, 40]); // a knob moving is not a button
+        s.handle(&[0x91, 12, 127]);
+        assert_eq!(s.take_events(), vec![Event::LedPicked("d0.phones".into(), Key { kind: Kind::Note, ch: 1, num: 12 })]);
+        assert!(!s.decks[0].cue.load(Relaxed));
+        assert_eq!(s.picking_led(), None);
+        s.handle(&[0x81, 12, 0]);
+        s.handle(&[0x91, 12, 127]);
+        assert!(s.decks[0].cue.load(Relaxed), "afterwards the button works as before");
+    }
+
+    #[test]
+    fn songs_can_be_browsed_and_loaded_from_the_controller() {
+        let s = shared();
+        for (control, num) in [("d1.load", 1), ("library.down", 2), ("library.up", 3)] {
+            s.learn(Some(control.into()));
+            s.handle(&[0x90, num, 100]);
+            s.handle(&[0x80, num, 0]);
+        }
+        s.learn(Some("library.browse".into()));
+        s.handle(&[0xB0, 30, 1]);
+        s.take_events();
+        for num in [1, 2, 3] {
+            s.handle(&[0x90, num, 100]);
+            s.handle(&[0x80, num, 0]);
+        }
+        assert_eq!(s.take_events(), vec![Event::Load(1), Event::Browse(1), Event::Browse(-1)]);
+        for _ in 0..13 {
+            s.handle(&[0xB0, 30, 1]);
+        }
+        assert_eq!(s.take_events(), vec![Event::Browse(1), Event::Browse(1)]);
+        for _ in 0..7 {
+            s.handle(&[0xB0, 30, 127]);
+        }
+        assert_eq!(s.take_events(), vec![Event::Browse(-1)]);
     }
 
     #[test]

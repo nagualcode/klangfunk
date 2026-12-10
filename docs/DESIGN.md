@@ -182,3 +182,29 @@ The sidebar is an outline (`outline-views.md`): disclosure triangles,
 - **The disc inside a loop** (or reversed) shows what is being heard.
 - **Position wheel** (MIDI learn on the record): four turns = 1/16 of the song, with a speed setting (0.25x to 4x). Relative CC, either around 64 or two's complement. Inside a loop it moves within the loop.
 - **MIDI learn**: a button pressed while learning waits; moving something else while holding it makes a combination, letting go alone binds the button. Right-click a control (or FORGET) removes its assignment.
+
+## Revision 10: controller lights, crossfader curves, loading from the controller
+- **Lights** (LED learn, in the MIDI section): each thing a light can show is listed (per deck: play, cue, headphones, loop A, loop B, loop playing, reverse; and four beat regions). Click one, press the button on the controller whose LED should show it. Right-click forgets. The number is the value sent (on a colour LED it picks the colour). Play is lit while playing and blinks while paused.
+- **Beat**: the main mix's spectrum in four regions (bass 32–125 Hz, low mids 160–630, high mids 800–3150, treble 4k–16k); a region flashes when it jumps 3 dB over its own recent average. No tempo detection.
+- **Protocol** (from the Mixxx mapping of the Hercules DJControl Starlight): a LED is lit by the note its button sends, 127 on and 0 off; the lights under the controller are note 0x23 on channels 2 and 3, after note 0x24 value 0 on channel 1 takes them over. The encoding of their colours is not documented.
+- **Crossfader curves** in the app menu: Blend (default), Constant power, Linear, Mix (no dip), Scratch cut.
+- **Loading from the controller**: the list has a selected song (click a row). MIDI learn can assign load on A, load on B (the shapes on the first song), previous song, next song and a browse wheel (boxes at the top of the list).
+
+## Revision 11: one login by default, empty decks
+- **Logins**: one login feeds both decks (deck B plays through deck A's account); "Two logins" in the KlangFunk menu (off by default) gives each deck its own. With one login the sidebar shows one account and deck B's menu only says where it plays from.
+- **Loading failures are visible**: loading on a deck with no player says so in the status line instead of doing nothing. A dropped connection is retried by itself from the saved login (never opening the browser; 4 tries, 2/4/8/16 s apart).
+- **Empty deck**: its wheel scrolls the song list (same step as the browse wheel); its load button (as learned for "load on deck A/B") blinks until a song is loaded. A light assigned by hand in the LED panel ("Load button") wins.
+
+## Revision 12: Spotify songs play from memory
+- **The whole song is downloaded into RAM** (`PcmStore`, ~85 MB for 4 min) as soon as it is loaded; a feeder thread copies it into the deck's ring. Seek, loop, reverse and the wheel read memory, never the network. Eject (or loading another song) frees it. A deck that is paused with a finished download depends on nothing.
+- **Fewer requests**: the same song again within 2 s is ignored, another one within 0.7 s is refused; seeks no longer restart the player.
+- **Reconnecting**: a load asked while the connection is coming back is kept (`pending`) and done when it is up; the deck says "Reconnecting to Spotify…". Waits are 2/4/8/16 s plus up to 1 s of jitter. The stall watcher only reloads a song whose download is not complete.
+- **Search** finds songs, albums and artists (10 each). An album opens its songs; an artist opens a search of their songs.
+
+## Revision 13: preview, and live-set hardening
+- **Preview**: a third deck that is heard only in the headphones (never in the main mix, never on the crossfader). The button next to Search (and a MIDI-learnable "preview" control) plays the selected song from 10 s in (from the start when it is under 25 s); pressed again on the same song it stops. Needs the headphones set up. A Spotify song is previewed through the account of a connected deck.
+- **A dropped connection does not cut the song**: the player of a song already in memory is kept (`lame`) and plays it to the end while the connection comes back by itself (quiet reconnect, 2 s growing to 30 s apart, about 14 minutes of trying). Loading or ejecting lets it go. A song whose download was not finished plays what arrived.
+- **No audio-lock contention**: the interface no longer takes the audio thread's lock each frame (the headphone route is kept beside the engine), so a frame can never make the audio callback output a block of silence.
+- **The sound card coming back**: if the card is unplugged, the stream is reopened by itself every 2 s until it answers.
+- **Download dot**: a small dot in the middle of each disc while a Spotify song is on the deck: orange while it is still coming into memory, green once all of it is there. File songs show none.
+- **CPU line** (small, under the sound card name): the app's CPU in percent of one core, and the audio load (how much of each audio block's time the mixer uses; it turns red above 70 %, and near 100 % the sound drops out).

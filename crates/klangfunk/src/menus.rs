@@ -2,6 +2,7 @@
 //! whose library) and the app's (click "KlangFunk": sound card, Spotify app,
 //! reset).
 
+use klangfunk_core::mixer::Curve;
 use crate::{
     accounts::Load,
     app::App,
@@ -83,6 +84,13 @@ impl App {
             ui.label(RichText::new(format!("Deck {letter}")).font(theme::title_font(20.0)));
         });
 
+        if slot == 1 && !self.settings.two_logins {
+            let up = matches!(self.engine.as_ref().map(|e| &e.decks[1].login), Ok(Login::Connected(_)));
+            ui.label(RichText::new(if up { format!("Playing through {}", self.name_of(1)) } else { "Waiting for deck A's login".to_owned() }).color(if up { pal.ink } else { pal.ink_soft }));
+            note(ui, pal, "One login feeds both decks. Connect it from deck A. To use a different account here, turn on two logins in the KlangFunk menu.");
+            return;
+        }
+
         // ---- both at once
         {
             let player = self.engine.as_ref().ok().map(|e| match &e.decks[slot].login {
@@ -133,7 +141,7 @@ impl App {
                     if !one_button && widgets::caps_button(ui, pal, if state == 3 { "Try again" } else { "Connect" }, true, color, true).clicked() {
                         e.decks[slot].connect(&rt);
                     }
-                    if widgets::caps_button(ui, pal, &format!("Copy login from deck {other_letter}"), false, color, other_has_login).clicked() {
+                    if self.settings.two_logins && widgets::caps_button(ui, pal, &format!("Copy login from deck {other_letter}"), false, color, other_has_login).clicked() {
                         copy = true;
                     }
                 }
@@ -146,7 +154,7 @@ impl App {
                     if widgets::caps_button(ui, pal, "Disconnect", false, color, true).clicked() {
                         e.decks[slot].disconnect();
                     }
-                    if widgets::caps_button(ui, pal, &format!("Copy login from deck {other_letter}"), false, color, other_has_login).clicked() {
+                    if self.settings.two_logins && widgets::caps_button(ui, pal, &format!("Copy login from deck {other_letter}"), false, color, other_has_login).clicked() {
                         copy = true;
                     }
                 }
@@ -344,6 +352,15 @@ impl App {
             note(ui, pal, &self.api_status);
         }
 
+        // ---- accounts
+        section(ui, pal, "Accounts");
+        let mut two = self.settings.two_logins;
+        if ui.checkbox(&mut two, "Two logins (one account per deck)").changed() {
+            self.settings.two_logins = two;
+            self.save_settings();
+        }
+        note(ui, pal, if two { "Each deck signs in on its own." } else { "One login feeds both decks. Turn this on to use a different account on each deck." });
+
         // ---- display
         section(ui, pal, "Display");
         let mut wave = self.settings.spotify_wave;
@@ -371,6 +388,19 @@ impl App {
             note(ui, pal, n);
         }
 
+        // ---- crossfader
+        section(ui, pal, "Crossfader curve");
+        ui.horizontal_wrapped(|ui| {
+            for (curve, id, label) in Curve::ALL {
+                if widgets::caps_button(ui, pal, label, Curve::from_id(&self.settings.crossfader_curve) == curve, pal.ink, true).clicked() {
+                    self.settings.crossfader_curve = id.to_owned();
+                    self.apply_curve();
+                    self.save_settings();
+                }
+            }
+        });
+        curve_plot(ui, pal, Curve::from_id(&self.settings.crossfader_curve));
+
         // ---- midi
         section(ui, pal, "MIDI controller");
         let mut input = self.settings.midi_input.clone();
@@ -395,6 +425,9 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if widgets::caps_button(ui, pal, "Learn (Cmd+L)", false, pal.ink, true).clicked() {
                 self.learn_toggle();
+            }
+            if widgets::caps_button(ui, pal, "LED learn", false, pal.ink, true).clicked() {
+                self.led_panel_open();
             }
             if widgets::caps_button(ui, pal, "Unassign all", false, pal.ink, !self.settings.midi_map.is_empty()).clicked() {
                 self.midi.set_bindings(vec![]);
@@ -435,6 +468,13 @@ impl App {
         }
     }
 
+    /// Hands the chosen crossfader curve to the mixer.
+    pub(crate) fn apply_curve(&self) {
+        if let Ok(e) = &self.engine {
+            e.mixer.set_curve(Curve::from_id(&self.settings.crossfader_curve));
+        }
+    }
+
     // ---- project files -------------------------------------------------------
 
     fn save_project_dialog(&mut self) {
@@ -464,6 +504,7 @@ impl App {
                 self.save_library();
                 self.save_settings();
                 self.midi.set_bindings(self.settings.midi_map.clone());
+                self.apply_curve();
                 self.connect_midi();
                 let cfg = self.settings.audio();
                 if let Ok(e) = &mut self.engine {
@@ -534,4 +575,22 @@ pub fn mark_button(ui: &mut Ui, pal: &Pal, slot: usize, open: bool) -> (Rect, bo
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Deck {}: accounts", if slot == 0 { "A" } else { "B" })));
     (rect, resp.clicked())
+}
+
+/// A small picture of the curve: the level of A and of B along the crossfader's travel.
+fn curve_plot(ui: &mut egui::Ui, pal: &Pal, curve: Curve) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(280.0, 54.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.soft_line), egui::StrokeKind::Inside);
+    let inner = rect.shrink(5.0);
+    for (side, color) in [(0, pal.a), (1, pal.b)] {
+        let points: Vec<egui::Pos2> = (0..=80)
+            .map(|i| {
+                let f = i as f32 / 80.0;
+                let g = curve.gains(f * 2.0 - 1.0);
+                egui::pos2(inner.left() + f * inner.width(), inner.bottom() - if side == 0 { g.0 } else { g.1 } * inner.height())
+            })
+            .collect();
+        p.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+    }
 }

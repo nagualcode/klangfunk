@@ -21,7 +21,7 @@ pub(crate) enum Msg {
     Playlists(usize, Result<Vec<PlaylistRef>, String>),
     /// More songs for the list `key` (liked songs arrive page by page).
     List { key: String, result: Result<Vec<Track>, String>, total: Option<usize> },
-    Search(Result<Vec<Track>, String>),
+    Search(Result<klangfunk_spotify::webapi::Found, String>),
     Import(Result<(Option<String>, Vec<Track>), String>),
 }
 
@@ -57,6 +57,29 @@ pub struct App {
     pub(crate) confirm_delete: Option<u64>,
     pub(crate) midi: Arc<crate::midi::Shared>,
     pub(crate) midi_port: Option<crate::midi::Port>,
+    /// Drives the controller's lights while one is connected.
+    pub(crate) led_driver: Option<crate::leds::Driver>,
+    pub(crate) led_panel: bool,
+    /// The song selected in the list: which view it is in and its row.
+    pub(crate) selected_row: (String, usize),
+    /// What the controller asked of the list, done when it is next drawn: songs to
+    /// move the selection by, and decks to load the selected song on.
+    pub(crate) pending_browse: i32,
+    pub(crate) pending_load: [bool; 2],
+    /// The controller (or the button) asked to preview the selected song.
+    pub(crate) pending_preview: bool,
+    /// When the sound card was last tried again after its stream failed.
+    pub(crate) audio_retry: Option<std::time::Instant>,
+    /// The app's CPU use (percent of one core), measured about once a second: (when, cpu seconds then, last value).
+    pub(crate) cpu: (std::time::Instant, f64, f32),
+    /// The song being previewed.
+    pub(crate) preview_id: Option<String>,
+    /// The albums and artists the last search found.
+    pub(crate) search_hits: (Vec<klangfunk_spotify::webapi::Hit>, Vec<klangfunk_spotify::webapi::Hit>),
+    /// Wheel ticks of an empty deck not yet worth a whole song.
+    pub(crate) browse_acc: [i32; 2],
+    /// The lights last sent to the controller (the saved ones plus the load buttons').
+    pub(crate) led_sent: Vec<crate::leds::Led>,
     pub(crate) midi_error: Option<String>,
     pub(crate) midi_ports: Vec<String>,
     pub(crate) project_note: Option<String>,
@@ -110,6 +133,10 @@ impl App {
         self.settings.output_device = "Scarlett 4i4 USB".into();
         self.settings.cue_mode = "pair".into();
         self.settings.cue_db = -9.0;
+        if which == "leds" {
+            self.settings.leds = crate::leds::starlight();
+            self.led_panel_open();
+        }
         if which == "zoom" {
             self.settings.library_zoom = 2.0;
         }
@@ -177,6 +204,18 @@ impl App {
             confirm_delete: None,
             midi: crate::midi::Shared::new([Default::default(), Default::default()], Default::default()),
             midi_port: None,
+            led_driver: None,
+            led_panel: false,
+            selected_row: Default::default(),
+            pending_browse: 0,
+            pending_load: [false; 2],
+            pending_preview: false,
+            audio_retry: None,
+            cpu: (std::time::Instant::now(), 0.0, 0.0),
+            preview_id: None,
+            search_hits: Default::default(),
+            browse_acc: [0; 2],
+            led_sent: vec![],
             midi_error: None,
             midi_ports: vec![],
             project_note: None,
@@ -197,6 +236,7 @@ impl App {
             e.mixer.cue_db.set(app.settings.cue_db);
             app.midi = crate::midi::Shared::new([e.decks[0].params.clone(), e.decks[1].params.clone()], e.mixer.clone());
             app.midi.set_bindings(app.settings.midi_map.clone());
+            app.apply_curve();
         }
         if let Ok(e) = &mut app.engine {
             for d in &mut e.decks {
@@ -249,12 +289,18 @@ impl App {
     /// shows only then, so it is always clear whether the connection is there.
     pub(crate) fn connected(&self, slot: usize) -> bool {
         let player = self.engine.as_ref().is_ok_and(|e| matches!(e.decks[slot].login, Login::Connected(_)));
-        player && (self.accounts[slot].web.is_none() || self.accounts[slot].signed_in())
+        let lib = self.acct(slot);
+        player && (self.accounts[lib].web.is_none() || self.accounts[lib].signed_in())
+    }
+
+    /// Which account a deck uses: its own with two logins, else the first one for both.
+    pub(crate) fn acct(&self, slot: usize) -> usize {
+        if self.settings.two_logins { slot } else { 0 }
     }
 
     /// The account's own name: from Spotify, else the player's, else "Account A".
     pub(crate) fn name_of(&self, slot: usize) -> String {
-        if let Some(n) = self.accounts[slot].name() {
+        if let Some(n) = self.accounts[self.acct(slot)].name() {
             return n;
         }
         if let Ok(e) = &self.engine {
@@ -393,7 +439,70 @@ impl App {
         self.lists.insert("search".into(), Load::Loading);
         let tx = self.tx.clone();
         e.rt.spawn(async move {
-            let _ = tx.send(Msg::Search(web.search(&q).await.map_err(|e| e.to_string())));
+            let _ = tx.send(Msg::Search(web.search_all(&q).await.map_err(|e| e.to_string())));
+        });
+    }
+
+    /// Starts the preview of `t` in the headphones, or stops it when it is the one playing.
+    pub(crate) fn toggle_preview(&mut self, t: &Track) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Ok(e) = &mut self.engine else { return };
+        if e.preview.params.play.load(Relaxed) && self.preview_id.as_deref() == Some(t.id.as_str()) {
+            self.stop_preview();
+            return;
+        }
+        if !e.cue_ready() {
+            self.status = "Set up the headphones in the KlangFunk menu to preview songs.".into();
+            return;
+        }
+        let rt = e.rt.handle().clone();
+        if matches!(t.source, klangfunk_library::Source::Spotify { .. }) {
+            // the preview plays through the account of a connected deck
+            let stale = e.preview.spotify.as_ref().is_none_or(|s| s.account.session.is_invalid());
+            if stale {
+                match e.decks.iter().find_map(|d| d.account()) {
+                    Some(acc) => e.preview.share_account(acc, &rt),
+                    None => {
+                        self.status = "Connect a deck to Spotify to preview its songs.".into();
+                        return;
+                    }
+                }
+            }
+        }
+        e.preview.params.play.store(false, Relaxed);
+        let _ = e.preview.unload();
+        // from 10 s in, unless the song is too short for that
+        let start = if t.duration_ms >= 25_000 { 10.0 } else { 0.0 };
+        match e.preview.load_from(t, start) {
+            Ok(()) => {
+                e.preview.params.play.store(true, Relaxed);
+                self.preview_id = Some(t.id.clone());
+            }
+            Err(m) => self.status = m,
+        }
+    }
+
+    pub(crate) fn stop_preview(&mut self) {
+        if let Ok(e) = &mut self.engine {
+            e.preview.params.play.store(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = e.preview.unload();
+        }
+        self.preview_id = None;
+    }
+
+    /// Opens an album (`album = true`) or an artist found by the search as a list of songs.
+    pub(crate) fn open_hit(&mut self, album: bool, hit: klangfunk_spotify::webapi::Hit) {
+        let (Some(web), Ok(e)) = (self.any_web(), &self.engine) else { return };
+        let key = format!("{}:{}", if album { "album" } else { "artist" }, hit.id);
+        self.view = View::List { key: key.clone(), title: if album { format!("{} · {}", hit.name, hit.by) } else { format!("{}: top songs", hit.name) } };
+        if matches!(self.lists.get(&key), Some(Load::Ready(_) | Load::Loading)) {
+            return;
+        }
+        self.lists.insert(key.clone(), Load::Loading);
+        let tx = self.tx.clone();
+        e.rt.spawn(async move {
+            let result = if album { web.album_tracks(&hit.id).await } else { web.artist_tracks(&hit.name).await };
+            let _ = tx.send(Msg::List { key, result: result.map_err(|e| e.to_string()), total: None });
         });
     }
 
@@ -452,17 +561,26 @@ impl App {
     pub(crate) fn connect_midi(&mut self) {
         self.midi_port = None;
         self.midi_error = None;
+        self.led_driver = None; // turns the old controller's lights off
         if self.settings.midi_input.is_empty() {
             return;
         }
         match crate::midi::connect(&self.settings.midi_input, self.midi.clone()) {
-            Ok(p) => self.midi_port = Some(p),
+            Ok(p) => {
+                self.midi_port = Some(p);
+                if let Ok(e) = &self.engine {
+                    let decks = [e.decks[0].params.clone(), e.decks[1].params.clone()];
+                    self.led_driver = Some(crate::leds::Driver::start(&self.settings.midi_input, decks, e.mixer.clone(), crate::leds::with_load_lights(&self.settings.leds, &self.midi.bindings())));
+                    self.led_sent = crate::leds::with_load_lights(&self.settings.leds, &self.midi.bindings());
+                }
+            }
             Err(e) => self.midi_error = Some(e),
         }
     }
 
     /// Connect, in one go: the player first, then (when it is up) the library.
     pub(crate) fn connect_all(&mut self, slot: usize) {
+        let slot = self.acct(slot);
         let player_up = self.engine.as_ref().is_ok_and(|e| e.decks[slot].spotify.is_some());
         if player_up {
             if self.accounts[slot].web.is_some() && !self.accounts[slot].signed_in() && self.web_task[slot].is_none() {
@@ -489,6 +607,21 @@ impl App {
                 _ => self.then_library[slot] = false,
             }
         }
+        let preview_over = self.preview_id.is_some() && self.engine.as_ref().is_ok_and(|e| e.preview.info().ended.load(std::sync::atomic::Ordering::Relaxed));
+        if preview_over {
+            self.stop_preview();
+        }
+        // the sound card's stream failed (unplugged, changed rate): take it back by itself, every 2 s
+        let cfg = self.settings.audio();
+        if let Ok(e) = &mut self.engine {
+            if e.audio_lost.load(std::sync::atomic::Ordering::Relaxed) && self.audio_retry.is_none_or(|t| t.elapsed().as_secs() >= 2) {
+                self.audio_retry = Some(std::time::Instant::now());
+                match e.open_audio(&cfg) {
+                    Ok(()) => self.status = "The sound card is back.".into(),
+                    Err(m) => self.status = format!("Sound card: {m}. Trying again…"),
+                }
+            }
+        }
         self.poll_wheel();
         for e in self.midi.take_events() {
             match e {
@@ -497,6 +630,23 @@ impl App {
                         en.decks[slot].seek(0.0);
                     }
                 }
+                crate::midi::Event::Preview => self.pending_preview = true,
+                crate::midi::Event::Unload(slot) => {
+                    if let Ok(en) = &mut self.engine {
+                        if let Err(m) = en.decks[slot].unload() {
+                            self.status = m;
+                        }
+                    }
+                }
+                crate::midi::Event::LedPicked(light, key) => {
+                    crate::leds::assign(&mut self.settings.leds, &light, key);
+                    self.leds_changed();
+                    if let Some(d) = &self.led_driver {
+                        d.flash(&light);
+                    }
+                }
+                crate::midi::Event::Load(slot) => self.pending_load[slot] = true,
+                crate::midi::Event::Browse(n) => self.pending_browse += n,
                 crate::midi::Event::Learned => {
                     crate::learn::learned();
                     self.settings.midi_map = self.midi.bindings();
@@ -505,10 +655,31 @@ impl App {
             }
         }
         if let Ok(e) = &mut self.engine {
-            for d in &mut e.decks {
-                d.poll_login();
+            let rt = e.rt.handle().clone();
+            let two = self.settings.two_logins;
+            for (slot, d) in e.decks.iter_mut().enumerate() {
+                // with one login, only deck A reconnects by itself; B gets A's account below
+                d.poll_login(&rt, two || slot == 0);
+                if d.watch() {
+                    self.status = format!("Deck {} stalled; reloaded it where it was.", if slot == 0 { "A" } else { "B" });
+                }
+            }
+            for d in e.decks.iter_mut() {
+                if d.spotify.is_some() {
+                    if let Some(t) = d.pending.take() {
+                        let _ = d.load(&t);
+                    }
+                }
+            }
+            if !two {
+                // one login feeds both decks: B plays through A's account
+                let (a, b) = e.decks.split_at_mut(1);
+                if let (Some(acc), true) = (a[0].account(), b[0].spotify.is_none() && !matches!(b[0].login, Login::Connecting)) {
+                    b[0].share_account(acc, &rt);
+                }
             }
         }
+        self.refresh_leds();
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Login(slot, r) => {
@@ -540,7 +711,13 @@ impl App {
                     }
                 }
                 Msg::Search(r) => {
-                    self.lists.insert("search".into(), match r { Ok(t) => Load::Ready(t), Err(e) => Load::Failed(e) });
+                    self.lists.insert("search".into(), match r {
+                        Ok(f) => {
+                            self.search_hits = (f.albums, f.artists);
+                            Load::Ready(f.tracks)
+                        }
+                        Err(e) => Load::Failed(e),
+                    });
                 }
                 Msg::Import(Ok((_, tracks))) => {
                     self.status = format!("Added {} song(s) to the library.", tracks.len());
@@ -593,6 +770,15 @@ impl App {
             let ticks = self.midi.take_wheel(slot);
             let dur = d.info().duration_secs.get() as f64;
             let now = Instant::now();
+            if !d.params.loaded.load(Relaxed) {
+                // an empty deck: its wheel scrolls the list instead, to find what to load
+                self.browse_acc[slot] += ticks;
+                let songs = self.browse_acc[slot] / crate::midi::TICKS_PER_SONG;
+                self.browse_acc[slot] -= songs * crate::midi::TICKS_PER_SONG;
+                self.pending_browse += songs;
+                continue;
+            }
+            self.browse_acc[slot] = 0;
             if ticks != 0 && dur > 0.0 && d.params.loaded.load(Relaxed) {
                 let delta = wheel_fraction(ticks, self.settings.wheel_speed) * dur;
                 if d.params.loop_on.load(Relaxed) {
@@ -614,6 +800,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The app's CPU use in percent of one core, measured about once a second.
+    pub(crate) fn cpu_percent(&mut self) -> f32 {
+        let (at, was, _) = self.cpu;
+        let dt = at.elapsed().as_secs_f64();
+        if dt >= 1.0 {
+            let now = process_cpu_seconds();
+            self.cpu = (std::time::Instant::now(), now, (((now - was) / dt) * 100.0).max(0.0) as f32);
+        }
+        self.cpu.2
     }
 
     /// The library's zoom (for the interface tests).
@@ -690,6 +887,8 @@ impl App {
         egui::Panel::bottom(format!("browser-{}", (z * 4.0).round() as i32)).resizable(true).default_size(h).min_size(180.0).show(ui, |ui| self.browser_ui(ui, &pal));
         egui::CentralPanel::default().show(ui, |ui| {
             let names: [Option<String>; 2] = std::array::from_fn(|s| self.connected(s).then(|| self.name_of(s)));
+            let cpu = self.cpu_percent();
+            let lib_state: [Option<bool>; 2] = std::array::from_fn(|s| { let a = self.acct(s); self.accounts[a].web.is_some().then(|| self.accounts[a].signed_in()) });
             let device = self.engine.as_ref().map(|e| e.device_name.clone()).unwrap_or_default();
             let Ok(e) = &mut self.engine else {
                 if let Err(err) = &self.engine {
@@ -707,15 +906,15 @@ impl App {
             ];
             let mut clicked: [Option<(egui::Rect, bool)>; 2] = [None, None];
             let open_slot = match self.menu { Some(crate::menus::Menu::Deck(s)) => Some(s), _ => None };
+            let audio_load = e.audio_load.get();
             let under = e.decks.iter().map(|d| d.params.underruns.load(std::sync::atomic::Ordering::Relaxed)).sum();
             let m = e.mixer.clone();
             let (pa, pb) = (e.decks[0].params.clone(), e.decks[1].params.clone());
             let cue_ready = e.cue_ready();
-            let lib_state: [Option<bool>; 2] = std::array::from_fn(|s| self.accounts[s].web.is_some().then(|| self.accounts[s].signed_in()));
-            let ctx = ui.ctx().clone();
+                        let ctx = ui.ctx().clone();
             let covers: [Option<egui::TextureHandle>; 2] = std::array::from_fn(|s| e.decks[s].cover_url.clone().and_then(|u| self.art.get(&ctx, &u).cloned()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rects[0].shrink2(vec2(10.0, 6.0))), |ui| clicked[0] = Some(decks::deck(ui, &pal, &mut e.decks[0], names[0].as_deref(), open_slot == Some(0), covers[0].as_ref(), lib_state[0])));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rects[1].shrink2(vec2(4.0, 6.0))), |ui| decks::center(ui, &pal, &m, [&pa, &pb], under, &device, cue_ready));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rects[1].shrink2(vec2(4.0, 6.0))), |ui| decks::center(ui, &pal, &m, [&pa, &pb], under, &device, cue_ready, cpu, audio_load));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rects[2].shrink2(vec2(10.0, 6.0))), |ui| clicked[1] = Some(decks::deck(ui, &pal, &mut e.decks[1], names[1].as_deref(), open_slot == Some(1), covers[1].as_ref(), lib_state[1])));
             for (s, c) in clicked.into_iter().enumerate() {
                 if let Some((rect, hit)) = c {
@@ -730,6 +929,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.menus(&ctx, &pal);
         self.learn_frame(&ctx, &pal);
+        self.led_panel_frame(&ctx, &pal);
     }
 }
 
@@ -748,4 +948,18 @@ mod wheel_tests {
         assert!((super::wheel_fraction(512, 1.0) - 1.0 / 16.0).abs() < 1e-12);
         assert!((super::wheel_fraction(-512, 2.0) + 1.0 / 8.0).abs() < 1e-12);
     }
+}
+
+/// CPU seconds the app has used so far (user + system); 0 where the system does not say.
+fn process_cpu_seconds() -> f64 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getrusage only writes into the struct it is given.
+        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } == 0 {
+            let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 * 1e-6;
+            return t(u.ru_utime) + t(u.ru_stime);
+        }
+    }
+    0.0
 }

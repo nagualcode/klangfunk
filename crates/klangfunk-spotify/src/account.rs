@@ -62,6 +62,16 @@ impl Account {
         Self::finish(session)
     }
 
+    /// Reconnects with the stored credentials only: never opens the browser, so it is
+    /// safe to run by itself in the middle of a set.
+    pub async fn reconnect(dir: &Path) -> Result<Self, LoginError> {
+        let cache = Cache::new(Some(dir), None, None, None).map_err(|e| LoginError::Cache(e.to_string()))?;
+        let creds = cache.credentials().ok_or_else(|| LoginError::Connect("no saved login".into()))?;
+        let session = Session::new(SessionConfig::default(), Some(cache));
+        session.connect(creds, true).await.map_err(|e| LoginError::Connect(e.to_string()))?;
+        Self::finish(session)
+    }
+
     fn finish(session: Session) -> Result<Self, LoginError> {
         if session.get_user_attribute("type").is_some_and(|t| t != "premium") {
             return Err(LoginError::NotPremium);

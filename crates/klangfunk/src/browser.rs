@@ -39,12 +39,16 @@ enum Act {
     Accounts(usize),
     ClearSearch,
     Submit,
+    OpenHit(bool, klangfunk_spotify::webapi::Hit),
+    Preview(Track),
 }
 
 enum Item<'a> {
     Head(String),
     Note(String),
     Track(&'a Track),
+    /// An album (true) or an artist found by the search: click to open its songs.
+    Hit(bool, klangfunk_spotify::webapi::Hit),
 }
 
 fn fit(p: &egui::Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
@@ -108,12 +112,18 @@ fn tree_row(ui: &mut Ui, pal: &Pal, r: TreeRow) -> egui::Response {
     resp
 }
 
-/// One song. `can` says which decks can take it.
+/// One song. `can` says which decks can take it; `selected` is the row the
+/// controller's load buttons take; `teach` puts the MIDI learn boxes on this row.
+/// Returns whether the row was clicked.
 #[allow(clippy::too_many_arguments)]
-fn track_row(ui: &mut Ui, pal: &Pal, t: &Track, can: [bool; 2], in_library: bool, in_library_view: bool, playlists: &[(u64, String)], acts: &mut Vec<Act>) {
+fn track_row(ui: &mut Ui, pal: &Pal, t: &Track, can: [bool; 2], in_library: bool, in_library_view: bool, playlists: &[(u64, String)], selected: bool, teach: bool, acts: &mut Vec<Act>) -> bool {
     let z = zoom(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW * z), Sense::click());
-    if resp.hovered() {
+    let mut picked = resp.clicked();
+    if selected {
+        ui.painter().rect_filled(rect, 0.0, pal.paper2);
+        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 0.0, pal.ink);
+    } else if resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, pal.paper2.gamma_multiply(0.7));
     }
     let id = resp.id;
@@ -128,8 +138,12 @@ fn track_row(ui: &mut Ui, pal: &Pal, t: &Track, can: [bool; 2], in_library: bool
         // the shape alone says which deck it feeds (no letter)
         widgets::mark(p, Mark::of(slot), c, (if r.hovered() && can[slot] { 13.0 } else { 12.0 }) * z, fill);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can[slot], format!("Load on deck {}", if slot == 0 { "A" } else { "B" })));
-        if r.clicked() {
+        if r.clicked() && !crate::learn::active() {
             acts.push(Act::Load(slot, t.clone()));
+            picked = true;
+        }
+        if teach {
+            crate::learn::control(ui, pal, hit, &format!("d{slot}.load"));
         }
     }
     let mut right = rect.right() - 12.0;
@@ -185,6 +199,7 @@ fn track_row(ui: &mut Ui, pal: &Pal, t: &Track, can: [bool; 2], in_library: bool
             ui.close();
         }
     });
+    picked
 }
 
 /// Where a dragged playlist lands: `gap` is the number of rows whose middle is above
@@ -212,6 +227,11 @@ impl App {
             }
             if widgets::caps_button(ui, pal, "Search", false, pal.ink, !self.query.trim().is_empty()).clicked() {
                 acts.push(Act::Submit);
+            }
+            // plays the selected song in the headphones only (again: stops)
+            let previewing = self.preview_id.is_some();
+            if crate::learn::with("library.preview", || widgets::caps_button(ui, pal, if previewing { "Stop preview" } else { "Preview" }, previewing, pal.ink, true)).clicked() && !crate::learn::active() {
+                self.pending_preview = true;
             }
             let w = ui.available_width() - 20.0;
             let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search songs or artists, or paste a playlist link").desired_width(w).margin(vec2(10.0, 8.0)).font(FontId::proportional(14.0 * z)));
@@ -298,7 +318,7 @@ impl App {
                 }
             }
             // ---- both accounts, side by side in one outline --------------------
-            for slot in 0..2 {
+            for slot in 0..if self.settings.two_logins { 2 } else { 1 } {
                 let key = format!("acct{slot}");
                 let open = self.is_open(&key);
                 let color = theme::account_color(pal, slot);
@@ -384,7 +404,15 @@ impl App {
                 v.extend(local.into_iter().map(Item::Track));
                 match self.lists.get("search") {
                     Some(Load::Ready(t)) => {
-                        v.push(Item::Head(format!("On Spotify ({})", t.len())));
+                        if !self.search_hits.1.is_empty() {
+                            v.push(Item::Head("Artists".into()));
+                            v.extend(self.search_hits.1.iter().cloned().map(|h| Item::Hit(false, h)));
+                        }
+                        if !self.search_hits.0.is_empty() {
+                            v.push(Item::Head("Albums".into()));
+                            v.extend(self.search_hits.0.iter().cloned().map(|h| Item::Hit(true, h)));
+                        }
+                        v.push(Item::Head(format!("Songs on Spotify ({})", t.len())));
                         v.extend(t.iter().map(Item::Track));
                     }
                     Some(Load::Failed(e)) => v.push(Item::Note(format!("Spotify search failed: {e}"))),
@@ -425,6 +453,14 @@ impl App {
             }
             ui.label(egui::RichText::new(format!("{n} songs")).color(pal.ink_soft).size(13.0 * zoom(ui)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // MIDI learn: boxes to teach the browsing of the list (the load buttons are on the first song)
+                if crate::learn::active() {
+                    for (label, id) in [("Browse wheel", "library.browse"), ("Next song", "library.down"), ("Previous song", "library.up")] {
+                        // the button itself takes the learn click
+                        crate::learn::with(id, || widgets::caps_button(ui, pal, label, false, pal.ink, true));
+                    }
+                    return;
+                }
                 if let Some(id) = pl_id {
                     if asking {
                         if widgets::caps_button(ui, pal, "Delete", true, pal.signal, true).clicked() {
@@ -454,6 +490,45 @@ impl App {
                 }
             });
         });
+        // the selected song (what the controller's load buttons take) starts at the top of each view
+        let view_key = format!("{title}\u{1}{in_library_view}");
+        if self.selected_row.0 != view_key {
+            self.selected_row = (view_key, 0);
+        }
+        let is_song = |i: usize| all_ids.is_some() || matches!(items.get(i), Some(Item::Track(_)));
+        let steps = std::mem::take(&mut self.pending_browse);
+        let mut selected = self.selected_row.1.min(total.saturating_sub(1));
+        // never a heading
+        if !is_song(selected) {
+            selected = (selected..total).chain((0..selected).rev()).find(|i| is_song(*i)).unwrap_or(0);
+        }
+        for _ in 0..steps.unsigned_abs() {
+            let next = if steps > 0 { (selected + 1..total).find(|i| is_song(*i)) } else { (0..selected).rev().find(|i| is_song(*i)) };
+            let Some(n) = next else { break };
+            selected = n;
+        }
+        self.selected_row.1 = selected;
+        let load = std::mem::take(&mut self.pending_load);
+        let preview = std::mem::take(&mut self.pending_preview);
+        if (load.contains(&true) || preview) && total > 0 {
+            let track: Option<&Track> = match all_ids {
+                Some(ids) => ids.get(selected).and_then(|id| self.library.tracks.get(id)),
+                None => match items.get(selected) {
+                    Some(Item::Track(t)) => Some(*t),
+                    _ => None,
+                },
+            };
+            if let Some(t) = track {
+                if preview {
+                    acts.push(Act::Preview(t.clone()));
+                }
+                for slot in (0..2).filter(|s| load[*s] && can(t)[*s]) {
+                    acts.push(Act::Load(slot, t.clone()));
+                }
+            }
+        }
+        let reveal = steps != 0;
+        let mut clicked_row = None;
         if total == 0 {
             ui.add_space(12.0);
             ui.label(egui::RichText::new(if in_library_view { "Nothing here yet. Add files, or save songs from your playlists with the + button." } else { "No songs." }).color(pal.ink_soft));
@@ -461,7 +536,13 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let z = zoom(ui);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW * z, total, |ui, range| {
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if reveal {
+            // keep a row above the selection in sight
+            scroll = scroll.vertical_scroll_offset((selected.saturating_sub(1)) as f32 * ROW * z);
+        }
+        let mut taught = false;
+        scroll.show_rows(ui, ROW * z, total, |ui, range| {
             for i in range {
                 let row = match all_ids {
                     Some(ids) => match self.library.tracks.get(&ids[i]) {
@@ -472,6 +553,7 @@ impl App {
                         Item::Head(h) => Item::Head(h.clone()),
                         Item::Note(m) => Item::Note(m.clone()),
                         Item::Track(t) => Item::Track(t),
+                        Item::Hit(a, h) => Item::Hit(*a, h.clone()),
                     },
                 };
                 match &row {
@@ -483,21 +565,51 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW * z), Sense::hover());
                         ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(13.0 * z), pal.ink_soft);
                     }
+                    Item::Hit(album, h) => {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW * z), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, 0.0, pal.paper2.gamma_multiply(0.7));
+                        }
+                        let name = ui.painter().layout_no_wrap(h.name.clone(), FontId::proportional(14.0 * z), pal.ink);
+                        let w = name.size().x;
+                        ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - name.size().y / 2.0), name, pal.ink);
+                        let sub = if *album { format!("album · {}", h.by) } else { "artist".to_owned() };
+                        ui.painter().text(pos2(rect.left() + 12.0 + w + 10.0, rect.center().y), Align2::LEFT_CENTER, sub, FontId::proportional(13.0 * z), pal.ink_soft);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {}", h.name)));
+                        if resp.clicked() {
+                            acts.push(Act::OpenHit(*album, h.clone()));
+                        }
+                    }
                     Item::Track(t) => {
                         let inlib = self.library.tracks.contains_key(&t.id);
-                        track_row(ui, pal, t, can(t), inlib, in_library_view, &playlists, acts);
+                        // in learn mode the boxes go on the first song drawn
+                        let teach = crate::learn::active() && !std::mem::replace(&mut taught, true);
+                        if track_row(ui, pal, t, can(t), inlib, in_library_view, &playlists, i == selected, teach, acts) {
+                            clicked_row = Some(i);
+                        }
                     }
                 }
             }
         });
+        if let Some(i) = clicked_row {
+            self.selected_row.1 = i;
+        }
     }
 
     fn apply(&mut self, acts: Vec<Act>) {
         for a in acts {
             match a {
                 Act::Load(slot, t) => {
+                    let single = !self.settings.two_logins;
                     if let Ok(e) = &mut self.engine {
-                        e.decks[slot].load(&t);
+                        // the connection is coming back by itself: keep the song and load it when it is up
+                        let coming_back = matches!(t.source, klangfunk_library::Source::Spotify { .. }) && e.decks[slot].spotify.is_none() && (e.decks[slot].recovering() || (single && e.decks[0].recovering()));
+                        if coming_back {
+                            e.decks[slot].queue(&t);
+                            self.status = format!("Reconnecting to Spotify: deck {} loads it as soon as it is back.", if slot == 0 { "A" } else { "B" });
+                        } else if let Err(m) = e.decks[slot].load(&t) {
+                            self.status = m;
+                        }
                     }
                 }
                 Act::Add(t) => {
@@ -576,7 +688,7 @@ impl App {
                 }
                 Act::OpenPlaylist(slot, p) => self.open_playlist(slot, &p),
                 Act::Toggle(k) => self.toggle(&k),
-                Act::Accounts(s) => self.open_menu(crate::menus::Menu::Deck(s)),
+                Act::Accounts(s) => self.open_menu(crate::menus::Menu::Deck(self.acct(s))),
                 Act::ClearSearch => {
                     self.query.clear();
                     if self.view == View::Search {
@@ -584,6 +696,8 @@ impl App {
                     }
                 }
                 Act::Submit => self.submit_query(),
+                Act::OpenHit(album, h) => self.open_hit(album, h),
+                Act::Preview(t) => self.toggle_preview(&t),
             }
         }
     }

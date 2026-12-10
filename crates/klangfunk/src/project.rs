@@ -19,6 +19,8 @@ pub struct Project {
     /// The controller's name and what each of its controls moves.
     pub midi_input: String,
     pub midi_map: Vec<Binding>,
+    pub leds: Vec<crate::leds::Led>,
+    pub crossfader_curve: String,
     pub output_device: String,
     pub cue_device: String,
     pub cue_delay_ms: u32,
@@ -31,7 +33,7 @@ pub struct Project {
 impl Default for Project {
     fn default() -> Self {
         let s = Settings::default();
-        Self { version: 1, library: Library::default(), midi_input: String::new(), midi_map: vec![], output_device: s.output_device, cue_device: s.cue_device, cue_delay_ms: s.cue_delay_ms, master_pair: s.master_pair, cue_mode: s.cue_mode, cue_pair: s.cue_pair, cue_db: s.cue_db }
+        Self { version: 1, library: Library::default(), midi_input: String::new(), midi_map: vec![], leds: vec![], crossfader_curve: s.crossfader_curve, output_device: s.output_device, cue_device: s.cue_device, cue_delay_ms: s.cue_delay_ms, master_pair: s.master_pair, cue_mode: s.cue_mode, cue_pair: s.cue_pair, cue_db: s.cue_db }
     }
 }
 
@@ -42,6 +44,8 @@ impl Project {
             library: library.clone(),
             midi_input: s.midi_input.clone(),
             midi_map: s.midi_map.clone(),
+            leds: s.leds.clone(),
+            crossfader_curve: s.crossfader_curve.clone(),
             output_device: s.output_device.clone(),
             cue_device: s.cue_device.clone(),
             cue_delay_ms: s.cue_delay_ms,
@@ -56,6 +60,8 @@ impl Project {
     pub fn apply_to(&self, s: &mut Settings) {
         s.midi_input = self.midi_input.clone();
         s.midi_map = self.midi_map.clone();
+        s.leds = self.leds.clone();
+        s.crossfader_curve = self.crossfader_curve.clone();
         s.output_device = self.output_device.clone();
         s.cue_device = self.cue_device.clone();
         s.cue_delay_ms = self.cue_delay_ms;

@@ -1,82 +1,119 @@
-//! O `Sink` do librespot que escreve no anel do deck.
+//! O `Sink` do librespot que guarda a faixa inteira na RAM.
 //!
-//! O player chama `write` na própria thread; bloquear quando o anel está
-//! cheio é a contrapressão normal (como numa placa de som). O problema é que
-//! um deck pausado nunca esvazia o anel e a thread do player, presa no
-//! `write`, não atenderia um seek. Por isso o controle levanta `cancel` antes
-//! de pausar o player: o `write` solta o pacote e volta. `start` (que o player
-//! chama ao retomar, depois de `stop`) esvazia o anel na posição pedida: tudo
-//! o que estava lá é do trecho antigo, e nada novo foi escrito ainda.
+//! O player decodifica o mais rápido que a rede deixa e o sink nunca bloqueia: o
+//! áudio vai para um [`PcmStore`]. Um alimentador (veja `source.rs`) lê dali para o
+//! anel do deck, e por isso seek, loop, reverse e jog não pedem nada ao Spotify
+//! depois que a faixa foi baixada. A memória é liberada quando o deck é esvaziado.
+//!
+//! O player é sempre pausado antes de uma nova carga; `start` (que ele chama ao
+//! começar a tocar) esvazia o depósito, então nada da faixa antiga sobra.
 
-use klangfunk_core::{SOURCE_RATE, ring::RingTx};
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
     convert::Converter,
     decoder::AudioPacket,
 };
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering::*},
-    },
-    thread,
-    time::Duration,
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU64, Ordering::*},
 };
 
-/// Combinado entre o controle (interface) e o sink (thread do player).
+/// A faixa decodificada (estéreo intercalado, 44,1 kHz) que chegou até agora.
 #[derive(Default)]
-pub struct SinkCtl {
-    /// Solta o que estiver bloqueado no `write` (e o que chegar até o `start`).
-    pub cancel: AtomicBool,
-    /// Posição da faixa, em ms, onde a próxima reprodução começa.
-    pub start_ms: AtomicU32,
+pub struct PcmStore {
+    data: Mutex<Vec<f32>>,
+    done: AtomicBool,
+    /// Depois de `clear` ninguém escreve até a próxima carga (um pacote atrasado do player não pode voltar).
+    closed: AtomicBool,
+    /// Sobe a cada esvaziamento; o alimentador recomeça o anel quando muda.
+    generation: AtomicU64,
 }
 
-pub struct RingSink {
-    tx: RingTx,
-    ctl: Arc<SinkCtl>,
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-impl RingSink {
-    pub fn new(tx: RingTx, ctl: Arc<SinkCtl>) -> Self {
-        Self { tx, ctl }
+impl PcmStore {
+    /// Esvazia o depósito para uma faixa nova de cerca de `frames` quadros.
+    pub fn reset(&self, frames: usize) {
+        let mut d = lock(&self.data);
+        *d = Vec::with_capacity(frames * 2 + 8192);
+        self.closed.store(false, Release);
+        self.done.store(false, Release);
+        self.generation.fetch_add(1, Release);
     }
 
-    /// Converte f64 → f32 e empurra tudo, esperando espaço. `false` se cancelado.
-    fn push_all(&mut self, samples: &[f64]) -> bool {
-        let mut buf = [0f32; 4096];
-        for chunk in samples.chunks(buf.len()) {
-            for (o, s) in buf.iter_mut().zip(chunk) {
-                *o = *s as f32;
-            }
-            let mut rest = &buf[..chunk.len()];
-            while !rest.is_empty() {
-                if self.ctl.cancel.load(Acquire) {
-                    return false;
-                }
-                let n = self.tx.push(rest);
-                rest = &rest[n * 2..];
-                if n == 0 {
-                    thread::sleep(Duration::from_millis(3));
-                }
-            }
+    /// Esvazia mas guarda a memória já reservada (o player começou a tocar).
+    pub fn rewind(&self) {
+        lock(&self.data).clear();
+        self.closed.store(false, Release);
+        self.done.store(false, Release);
+        self.generation.fetch_add(1, Release);
+    }
+
+    /// Esvazia e devolve a memória.
+    pub fn clear(&self) {
+        self.closed.store(true, Release);
+        *lock(&self.data) = Vec::new();
+        self.done.store(false, Release);
+        self.generation.fetch_add(1, Release);
+    }
+
+    pub fn push(&self, samples: &[f64]) {
+        if self.closed.load(Acquire) {
+            return;
         }
-        true
+        lock(&self.data).extend(samples.iter().map(|s| *s as f32));
+    }
+
+    /// A faixa inteira já chegou.
+    pub fn finish(&self) {
+        self.done.store(true, Release);
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done.load(Acquire)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Acquire)
+    }
+
+    pub fn frames(&self) -> u64 {
+        (lock(&self.data).len() / 2) as u64
+    }
+
+    /// Copia até `max` quadros a partir de `from`; devolve quantos.
+    pub fn read(&self, from: u64, max: usize, out: &mut Vec<f32>) -> usize {
+        let d = lock(&self.data);
+        let start = (from as usize).saturating_mul(2).min(d.len());
+        let end = start.saturating_add(max * 2).min(d.len());
+        out.clear();
+        out.extend_from_slice(&d[start..end]);
+        (end - start) / 2
     }
 }
 
-impl Sink for RingSink {
+pub struct StoreSink {
+    store: Arc<PcmStore>,
+}
+
+impl StoreSink {
+    pub fn new(store: Arc<PcmStore>) -> Self {
+        Self { store }
+    }
+}
+
+impl Sink for StoreSink {
     fn start(&mut self) -> SinkResult<()> {
-        let ms = self.ctl.start_ms.load(Acquire) as u64;
-        self.tx.flush(ms * SOURCE_RATE as u64 / 1000);
-        self.ctl.cancel.store(false, Release);
+        self.store.rewind();
         Ok(())
     }
 
     fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
         match packet {
             AudioPacket::Samples(s) => {
-                self.push_all(&s);
+                self.store.push(&s);
                 Ok(())
             }
             AudioPacket::Raw(_) => Err(SinkError::InvalidParams("passthrough não é suportado".into())),
@@ -87,44 +124,46 @@ impl Sink for RingSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klangfunk_core::ring::ring;
 
-    fn sink() -> (RingSink, klangfunk_core::ring::RingRx, Arc<SinkCtl>) {
-        let (tx, rx) = ring();
-        let ctl = Arc::new(SinkCtl::default());
-        (RingSink::new(tx, ctl.clone()), rx, ctl)
+    #[test]
+    fn keeps_what_the_player_writes_and_reads_it_back_anywhere() {
+        let s = Arc::new(PcmStore::default());
+        let mut sink = StoreSink::new(s.clone());
+        sink.start().unwrap();
+        s.push(&[0.5, -0.5, 0.25, -0.25, 0.1, -0.1]);
+        assert_eq!(s.frames(), 3);
+        let mut out = Vec::new();
+        assert_eq!(s.read(1, 10, &mut out), 2);
+        assert_eq!(out, vec![0.25, -0.25, 0.1, -0.1]);
+        assert_eq!(s.read(3, 10, &mut out), 0, "past the end: nothing yet");
+        assert_eq!(s.read(0, 1, &mut out), 1);
     }
 
     #[test]
-    fn converts_and_pushes_interleaved_samples() {
-        let (mut s, mut rx, _) = sink();
-        assert!(s.push_all(&[0.5, -0.5, 0.25, -0.25]));
-        assert_eq!(rx.available(), 2);
-        assert_eq!((rx.at(0, 0), rx.at(0, 1)), (0.5, -0.5));
-        assert_eq!((rx.at(1, 0), rx.at(1, 1)), (0.25, -0.25));
+    fn a_new_start_forgets_the_old_song() {
+        let s = Arc::new(PcmStore::default());
+        let mut sink = StoreSink::new(s.clone());
+        sink.start().unwrap();
+        s.push(&[1.0; 100]);
+        s.finish();
+        let g = s.generation();
+        sink.start().unwrap();
+        assert_eq!(s.frames(), 0);
+        assert!(!s.is_done() && s.generation() > g);
     }
 
     #[test]
-    fn start_flushes_old_audio_and_sets_position() {
-        let (mut s, mut rx, ctl) = sink();
-        s.push_all(&vec![0.1; 2000]);
-        ctl.start_ms.store(30_000, Release);
-        ctl.cancel.store(true, Release);
-        s.start().unwrap();
-        assert!(!ctl.cancel.load(Acquire));
-        s.push_all(&[0.9, 0.9]);
-        assert_eq!(rx.available(), 1);
-        assert_eq!(rx.at(0, 0), 0.9);
-        assert_eq!(rx.position_frames(), 30 * SOURCE_RATE as u64);
-    }
-
-    #[test]
-    fn cancel_frees_a_write_blocked_on_a_full_ring() {
-        let (mut s, _rx, ctl) = sink();
-        let h = thread::spawn(move || s.push_all(&vec![0.0; 2 * (1 << 17) + 2000])); // passa do anel
-        thread::sleep(Duration::from_millis(80));
-        assert!(!h.is_finished(), "devia estar bloqueado");
-        ctl.cancel.store(true, Release);
-        assert!(!h.join().unwrap());
+    fn clear_gives_the_memory_back() {
+        let s = PcmStore::default();
+        s.reset(44_100 * 240);
+        s.push(&[0.0; 10]);
+        s.clear();
+        assert_eq!(s.frames(), 0);
+        assert!(lock(&s.data).capacity() == 0);
+        s.push(&[0.0; 10]);
+        assert_eq!(s.frames(), 0, "a late packet after the clear is dropped");
+        s.rewind();
+        s.push(&[0.0; 10]);
+        assert_eq!(s.frames(), 5, "the next load opens it again");
     }
 }

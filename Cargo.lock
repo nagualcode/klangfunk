@@ -2598,6 +2598,7 @@ dependencies = [
  "klangfunk-core",
  "klangfunk-library",
  "klangfunk-spotify",
+ "libc",
  "midir",
  "rfd",
  "rustls 0.23.48",
