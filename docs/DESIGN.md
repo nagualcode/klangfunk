@@ -1,0 +1,174 @@
+# DJ Shuffle: interface design
+
+Two people, one mixer, two Spotify accounts. The interface is Bauhaus the way
+Tonsetzer is: flat paper, ink, a few pigments, circles, squares, quarters and
+bars. Every shape says what a control does; nothing is decoration.
+Reviewed against Apple's HIG (macOS desktop; the pages cited below).
+
+## Thesis
+
+The screen has one job: **bring two songs together**. Its signature is that
+the two accounts are two pigments *and* two shapes: **A is a petrol-blue
+circle, B is a mustard square**. Everything that belongs to an account (its
+deck, its playlists, its sign-in) wears that pigment and shape. Colour is never
+the only carrier (`accessibility.md`): the shape repeats the meaning.
+
+## Tokens
+
+Same family as Tonsetzer (`crates/app/src/theme.rs`), so the two apps are
+siblings. Fonts: Jost (interface), Josefin Sans (titles and the wordmark).
+
+| Role | Name | Value | Contrast (on paper) |
+| --- | --- | --- | --- |
+| Surface | Paper | `#F3EEE1` | n/a |
+| Surface, alternate | Paper 2 | `#E9E3D3` | n/a |
+| Content | Ink | `#2C2C2C` | 11.6:1 |
+| Content, secondary | Ink soft | `#67625A` | 5.2:1 |
+| Rules | Rule / Soft line | `#D9D2C1` / `#BFB8A8` | non-text |
+| Account A | Petrol | `#3B7B9E` | 3.8:1 (large/graphic) |
+| Account B | Mustard | `#F6C000` | graphic only; text on it is Ink (9.0:1) |
+| Signal | Terracotta | `#E65F3E` | **recording only in Tonsetzer; here: clipping and errors only** |
+
+Text on a pigment is chosen by measured contrast (`theme::text_on`), as in
+Tonsetzer. Dark appearance follows the system with the OKLab remap Tonsetzer
+already has; there is no app switch (`dark-mode.md`).
+
+Type scale (pt): 10 floor on desktop (`typography.md`: 10 minimum), 13 body,
+15 list titles, 20 deck titles, 28 wordmark. Spacing on a 4 pt grid.
+Controls: 28 pt minimum hit size on desktop, 44 for the transport.
+
+## Layout (landscape, 1180 × 760 default, 900 × 600 minimum)
+
+```
+┌─ DJ Shuffle ─────── ● Frederico  ■ Ana ───────────────── master ▬▬ ⚙ ─┐
+│                                                                        │
+│   ● DECK A                    CROSSFADER              ■ DECK B         │
+│  ┌────────────┐   gain  eq        ◖●────────■◗      ┌────────────┐     │
+│  │  disc      │   ▮  ▮  ▮    A ▬▬▬▬▬▬▮▬▬▬▬▬▬▬▬ B    │  disc      │ ... │
+│  │ (progress, │   ▮  ▮  ▮    one control, no modes   │            │     │
+│  │  pitch)    │                                      └────────────┘     │
+│  title / artist                                      title / artist     │
+├────────────────────────────────────────────────────────────────────────┤
+│ [ search: tracks, artists, or paste a playlist link            ]       │
+│ ▾ Library              │  title · artist · album · time     → A  → B   │
+│    All tracks          │  …                                           │
+│ ▾ ● Frederico          │                                              │
+│    ♥ Liked songs       │                                              │
+│    ▸ Playlists (12)    │                                              │
+│ ▸ ■ Ana                │                                              │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+Narrower than 1000 pt the two decks stack their faders under the disc;
+the browser keeps its two panes. The same controls exist at every width
+(`layout.md`: layout follows the space, never the device).
+
+## Controls: shape is function
+
+These are the "creative controls a hardware mixer could not have". Each one
+is real information, not ornament.
+
+1. **Disc (the deck face).** A circle in the account pigment. A *sector*
+   fills clockwise as the song progresses; a notch rotates at the song's real
+   speed, so the **pitch fader is visible as rotation speed**. Drag around the
+   rim to seek. Paused: the notch rests, the disc loses its fill to paper.
+2. **Crossfader.** One classic fader, no curve menu. Under the thumb, the
+   circle (A) and the square (B) are drawn at the size of their actual
+   constant-power gains (`cos` and `sin`): at the centre both sit at 71 %,
+   at the ends one vanishes. You *see* the mix you are hearing.
+3. **Tone curve.** Bass and treble are two faders; between them a bold line
+   draws the **real frequency response** of the two shelves, computed from the
+   filter coefficients. A kill is a line that falls off the page.
+4. **Channel fader with its meter inside.** The level fills the fader's own
+   track in the account pigment; it turns terracotta only at clipping.
+5. **Pitch fader.** Long, centred, ticks every 2 %, a flat detent at 0.
+   Shows `+3.2 %`. Double-click returns to 0.
+6. **Gain.** A quarter-circle dial (a gain *knob* is the one place a circle
+   turns): sweep from −24 to +12 dB, unity marked.
+
+## Browser: one place for everything (searchable from one field)
+
+`searching.md`: *"Aim to make your app's content searchable through a single
+location"* and *"clearly display the current scope"*. The search field takes
+a song name, an artist name, or a pasted playlist/track link, with the
+placeholder saying so. A link resolves instantly. Text searches the local
+library at once and the Spotify catalog when the API is set up. The scope is
+a title above the list ("Results for “…”").
+
+The sidebar is an outline (`outline-views.md`): disclosure triangles,
+**two levels at most**, expansion state remembered
+(`outline-views.md`: *"Retain people's expansion choices"*).
+
+- **Library**: the local library. Account-agnostic: it stores Spotify URIs and
+  files, so switching accounts changes nothing.
+- **One section per account**, wearing its pigment and shape, titled with the
+  account's own name: *Liked songs*, *Playlists*. Both accounts are visible at
+  once; nothing is separated by deck. Any track loads on either deck.
+- Each track has `＋` (save to the local library). A playlist has
+  "Save all to Library".
+
+## Critique (plan vs. HIG, and against being a template)
+
+- *Is this a template?* Cream paper plus a bold accent is a known trap
+  (`SKILL.md` Lens 3). It is not arbitrary here: it is the house language of
+  Tonsetzer, and the shapes carry meaning (account identity, mix gains, real
+  filter response). The point of view is "two accounts = two shapes".
+- *Accessibility.* Shapes repeat colour. Ink soft is 5.2:1. Mustard is never a
+  text colour. Every icon-only button has a text label (VoiceOver names come
+  from the label). Reduce Motion stops the disc rotation and keeps the
+  progress sector (`motion.md`: motion never carries meaning alone).
+- *Familiarity (`branding.md`).* Custom faders keep familiar direction:
+  minimum at the bottom/left, maximum at the top/right (`sliders.md`).
+  Pitch up = top. Triangles point right when closed and down when open
+  (`disclosure-controls.md`).
+- *Simplicity.* Removed: crossfader curves, a separate settings page for
+  decks. One thing to remove next: the master fader can fold into the
+  top bar as a small slider.
+- *Logo.* Appears once (top bar); no splash (`branding.md`).
+
+## Not decided yet
+
+- Waveforms: Spotify streams cannot be analysed ahead of time, so the disc
+  replaces the waveform. Local files could get one later.
+- Beat matching: needs BPM per track (Spotify's audio-features endpoint is
+  closed to new apps). Pitch is manual by ear.
+
+## Menus and headphones (revision)
+- The top bar holds only the logo. Clicking "DJ Shuffle" opens the **app menu**: sound card (output device, main-mix pair, headphone route, headphone volume), the Spotify app (Client ID) and Reset.
+- The shape before each deck's name (circle A, square B) opens the **deck menu**: player login (Connect, Cancel, Disconnect, Copy login from the other deck), library login (Sign in, Sign out) and "Sign out of everything".
+- Headphones: each deck has a CUE toggle (pre-fader, after trim and tone). One PHONES slider in the middle sets the volume. Route: off, a second stereo pair of the same card, or split mono (left = headphones, right = house).
+- Audio is cpal only (CoreAudio on macOS, ALSA/PipeWire/JACK on Linux); no platform-specific code in the mixer.
+
+## Revision 3: instruments, MIDI, project
+- Window: 1240 × 800 default, 1100 × 720 minimum (the loop buttons need the width).
+- Bass, Treble, Gain and the phones volume are **knobs** (drag, Shift = fine, double-click = neutral, arrows). Bass and Treble: noon is flat, fully left kills the band.
+- The disc draws the song's **waveform** as bars around the hub (ink for what was played, soft ink for the rest). The loop is a band on the rim from A to B.
+- Under the disc, in Tonsetzer's caps-button style: `A` `B` `LOOP` `CLR`, then `SONG` `REV` `🎧` `START`. The headphone button (a drawn headphone glyph) replaces the CUE text button; the Phones knob sits under the master fader.
+- **MIDI learn** (Cmd+L or the app menu): a wash over the controls, a bar with DONE / CANCEL / UNASSIGN ALL, click a control then move the knob or press the button. Esc cancels.
+- The app menu is now sections of short labels, no paragraphs: Sound card, Your Spotify app, Display, Project, MIDI controller, Reset. It scrolls when the window is short.
+- Audio decisions are in docs/AUDIO.md.
+- **Album art:** the smallest cover Spotify lists (64 px JPEG) is downloaded in the background (a plain HTTPS GET on the image CDN; the URLs come from the Web API answers made with your Client ID), cached on disk in `art/` and drawn round in the disc's hub. With a cover the hub grows (0.30 → 0.44 of the radius) so the picture is big enough to see, and the play/pause glyph sits on a small paper badge. Without a cover (local files, or songs saved without one) the hub is as before. "Clear all logins and cache" also deletes the covers.
+- **Simplified mixing (revision 4):** no Gain knob and no Master fader. Each deck has one **Volume** fader (with its level meter), a Tone curve with Bass and Treble knobs, and Pitch. The master level is fixed at 0 dB (the soft clip at the output stays). Knobs: 80 px of mouse travel sweeps the whole range (Shift = 4× finer). The flat/neutral notch is part of the knob and works on the raw drag, so a slow drag always leaves it (it used to be snapped back each frame, which made the knob feel stuck at 0 dB). Old MIDI assignments to the removed controls are dropped when a project or the settings load.
+
+## Revision 5: the record, the spectrum, playlists
+- **Volume:** one fader per deck. 0.75 of the travel is unity (a notch), the top is **+12 dB** (headroom for songs mastered very quietly), the bottom is silence; ticks at +12 / +6 / 0 / -6 / -12 / -24 / -48 dB and a dB readout under it. Master level stays fixed at 0 dB.
+- **Cue:** the button that went to the start of the song is called CUE (the headphone button is the icon). The SONG (loop whole song) button is gone.
+- **The disc is a record:** black vinyl with fine grooves and two soft sheens; in the dark interface the record is light (inverted, so it stays a disc against the page). The waveform stands on it (played part in the deck's colour, the rest muted), a needle marks the position, the played sector is a faint tint. The centre is the play/pause button in the deck's colour, in relief like Tonsetzer's transport buttons (it sinks while pressed), with no white circle. With a cover, the cover is the record's label (a little dimmed so the button reads).
+- **Names:** "DECK A / DECK B" is not written any more, nor "A" / "B" on the song rows (the shape says it). The name shows on a deck only while the account is fully connected (player up and, when the Spotify app is set up, library signed in); otherwise it reads "Not connected" in muted ink, plus "library not signed in" / "player not connected" when only one is missing. A dropped player session clears the name by itself.
+- **Main mix spectrum** (where the master fader was): 28 third-octave bands, 31 Hz to 16 kHz, LED segments of 3 dB from -60 to 0 dB, the top two in the warning colour, peak hold. It listens to the main mix after the mixer, so it shows what leaves. 0 dB = a full-scale sine in that band. Fourth-order band-pass filters (a tone lights its own band and very little else); costs ~0.2% of one core and is off when nothing plays.
+- **Playlists** (Library): Rename and Delete in the playlist's own header (delete asks first; its songs stay in the library), a new playlist opens already in rename. Drag a row in the sidebar to reorder (a line shows where it will land); the right-click menu has Rename, Move up/down and Delete as a keyboard-reachable alternative.
+- **Album art:** always the smallest image: new songs store the 64 px address; a song saved earlier with the big address asks for the 64 px variant of the same cover first and falls back to the saved one.
+
+## Revision 6: library zoom and the turntable pitch fader
+- **Zoom of the library** (for reading song names from across a party): the same control as Tonsetzer's. A small ruler button at the right end of the top bar; a click opens the big folding mustard ruler (50% to 300%, logarithmic, marks 50 / 75 / 100 / 150 / 200 / 300, a notch at 100%); click or drag on it to choose; double-click on the button returns to 100%; Cmd + / Cmd − / Cmd 0 as well. It scales the text and the rows of the whole library (search field, sidebar, song list, headers); the decks stay as they are. The choice is saved. The library panel starts taller for each zoom step (25%), but never so tall that the decks lose their last row; its divider can still be dragged.
+- **Pitch fader** drawn as the turntable's, the way Tonsetzer draws it in the clip view: a dark panel (in both appearances), a long slot, the scale on both sides (a tick per 1%, longer at 4% and 8%, labels +16 / +8 / 0 / −8 / −16), a lamp for zero that lights in the deck's colour when the cap is on it, and a wide paper cap with an ink line (and a small mark in the deck's colour). The centre clicks into place; double-click returns to zero.
+
+## Revision 7: transport buttons, pitch fader in the interface palette
+- The pitch fader uses the interface's own palette (paper panel, ink cap), no longer black.
+- The PLAY button left the middle of the disc (the label now shows only the cover). Under the song info each deck has two big relief buttons, like a CDJ: CUE (square: stops and returns to the start) and PLAY / PAUSE. They sink while pressed. Loop buttons (A B LOOP CLR REV) follow in one row.
+- The headphone buttons moved to the two ends of the crossfader rail.
+- Minimum window width is now 1200 px; the middle column takes what is left.
+
+## Revision 8: MIDI learn, many controls and combinations
+- Learn mode now stays on until DONE: after a control is bound, the next one is chosen with another click (the controller was stuck waiting for the first control, so only one could be learned).
+- Combinations: holding a button on the controller while moving a knob or pressing another button stores "button + control" (shown as "N 40 + CC 21"). The combination wins while the button is down; the plain assignment works when it is not. A control keeps one assignment.

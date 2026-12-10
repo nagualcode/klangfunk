@@ -1,0 +1,5 @@
+/target
+/dist
+/spotifast
+/session.txt
+.DS_Store

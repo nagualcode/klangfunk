@@ -1,0 +1,31 @@
+[workspace]
+members = ["crates/djcore", "crates/djlibrary", "crates/djshuffle", "crates/djspotify"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+authors = ["Jardim Sonoro", "nagualcode"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Production build: `cargo build --profile dist -p djshuffle`
+# fat LTO + one codegen unit + stripped symbols; panics still unwind
+# (a panic inside a background task must not take the whole app down).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true
+
+# Fast to compile, still fast to run: for testing day to day.
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+debug = false

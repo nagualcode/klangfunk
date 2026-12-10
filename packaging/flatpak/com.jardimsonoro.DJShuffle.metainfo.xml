@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.jardimsonoro.DJShuffle</id>
+  <name>DJ Shuffle</name>
+  <summary>Mix two Spotify accounts on two decks</summary>
+  <developer id="com.jardimsonoro"><name>Jardim Sonoro</name></developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>A home DJ mixer for two people. Each deck plays from its own Spotify Premium account, with a crossfader, bass and treble, pitch, headphone cue and a single browser for both accounts' playlists.</p>
+  </description>
+  <launchable type="desktop-id">com.jardimsonoro.DJShuffle.desktop</launchable>
+  <categories><category>AudioVideo</category><category>Audio</category></categories>
+  <releases><release version="0.1.0" date="2026-12-09"/></releases>
+  <content_rating type="oars-1.1"/>
+</component>

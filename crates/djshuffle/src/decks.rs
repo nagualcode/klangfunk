@@ -1,0 +1,246 @@
+//! The two decks and the middle: what you mix with.
+
+use crate::{
+    engine::DeckHandle,
+    theme::{self, Pal},
+    widgets::{self},
+};
+use djcore::{
+    SOURCE_RATE,
+    deck::{LOOP_CLEAR, LOOP_SET_A, LOOP_SET_B, LOOP_TOGGLE, NO_LOOP, PITCH_RANGE},
+    dsp::{volume_db_to_fader, volume_fader_to_gain, volume_gain_to_fader, eq_db_to_fader, eq_fader_to_db},
+    mixer::{MixerParams, crossfade_gains},
+};
+use eframe::egui::{self, RichText, Ui, vec2};
+use std::{f32::consts::TAU, sync::atomic::Ordering::Relaxed};
+
+fn fmt_time(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// One deck. `name` is the account's own name. Returns the rect of the shape
+/// before the name (it opens the deck's menu) and whether it was clicked.
+pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu_open: bool, art: Option<&egui::TextureHandle>, library: Option<bool>) -> (egui::Rect, bool) {
+    let slot = d.slot;
+    let color = theme::account_color(pal, slot);
+    let p = d.params.clone();
+    let mut mark_hit = (egui::Rect::NOTHING, false);
+
+    // deck B mirrors deck A: its shape is at the right edge, then the name reading leftwards
+    let layout = if slot == 0 { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), layout, |ui| {
+        // the shape is the deck's account menu; the name is there only while the account is connected
+        mark_hit = crate::menus::mark_button(ui, pal, slot, menu_open);
+        match name {
+            Some(n) => ui.label(RichText::new(n).font(theme::title_font(20.0))),
+            None => ui.label(RichText::new("Not connected").font(theme::title_font(20.0)).color(pal.ink_soft)),
+        };
+        // when only one of the two connections is missing, say which
+        let missing = match (d.spotify.is_some(), library) {
+            (true, Some(false)) => Some("library not signed in"),
+            (false, Some(true)) => Some("player not connected"),
+            _ => None,
+        };
+        if let Some(m) = missing {
+            ui.label(RichText::new(m).size(11.0).color(pal.ink_soft));
+        }
+    });
+
+    let loaded = d.info().loaded.load(Relaxed);
+    let dur = d.info().duration_secs.get() as f64;
+    let pos = d.position.frames() as f64 / SOURCE_RATE as f64;
+    let playing = p.play.load(Relaxed);
+    let pitch = p.pitch.get();
+
+    // the notch turns at the song's real speed, so the pitch is visible
+    let id = ui.make_persistent_id(("deck-angle", slot));
+    let dt = ui.input(|i| i.stable_dt).min(0.1);
+    let angle = ui.ctx().data_mut(|m| {
+        let a = m.get_temp_mut_or_default::<f32>(id);
+        if playing && loaded {
+            *a = (*a + dt * (1.0 + pitch) * TAU * 0.5556).rem_euclid(TAU);
+        }
+        *a
+    });
+
+    let h_ctrl = (ui.available_height() - 10.0).clamp(150.0, 330.0);
+    let sections = if slot == 0 { ["disc", "pitch", "tone", "vol"] } else { ["vol", "tone", "pitch", "disc"] };
+    // columns: pitch 44, tone (two knobs), volume 44, and 3 gaps of 14
+    const KNOB: f32 = 52.0;
+    let tone_w = 2.0 * KNOB + 8.0;
+    let controls_w = widgets::PITCH_W + tone_w + 44.0 + 3.0 * 14.0;
+    // both decks get the same disc: what is left of the width after the three
+    // control columns, and what fits in the height above the buttons under it
+    let disc_w = (ui.available_width() - controls_w - 6.0).min(ui.available_height() - 196.0).clamp(120.0, 260.0);
+    // the disc stays on the outer edge; the mixing controls gather at the centre
+    let gap = (ui.available_width() - disc_w.max(200.0) - controls_w).max(0.0);
+    let d_id = |c: &str| format!("d{slot}.{c}");
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for s in sections {
+            match s {
+                "disc" => {
+                    if slot == 1 {
+                        ui.add_space(gap);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(disc_w.max(200.0));
+                        let progress = if dur > 0.0 { (pos / dur) as f32 } else { 0.0 };
+                        let label = format!("Deck {} position and play", if slot == 0 { "A" } else { "B" });
+                        let total = (dur * SOURCE_RATE as f64) as f32;
+                        let frac = |f: u64| (f != NO_LOOP && total > 0.0).then(|| (f as f32 / total).clamp(0.0, 1.0));
+                        let lv = widgets::LoopView { a: frac(p.loop_a.load(Relaxed)), b: frac(p.loop_b.load(Relaxed)), on: p.loop_on.load(Relaxed) };
+                        let out = ui.vertical_centered(|ui| widgets::disc(ui, pal, disc_w, color, progress, angle, loaded, &label, &d.wave, lv, art)).inner;
+                        if !crate::learn::active() {
+                            if let Some(f) = out.seek {
+                                d.seek(f as f64 * dur);
+                            }
+                        }
+                        ui.add_space(2.0);
+                        let w = ui.available_width();
+                        let title = if d.title.is_empty() { "Empty deck".to_owned() } else { d.title.clone() };
+                        ui.label(RichText::new(widgets::clip(ui.painter(), &title, 15.0, w)).size(15.0).strong().color(if d.title.is_empty() { pal.ink_soft } else { pal.ink }));
+                        let artist = if d.artist.is_empty() && !d.title.is_empty() { "Local file".to_owned() } else { d.artist.clone() };
+                        ui.label(RichText::new(widgets::clip(ui.painter(), &artist, 13.0, w)).color(pal.ink_soft));
+                        ui.label(RichText::new(format!("{} / {}", fmt_time(pos), fmt_time(dur))).monospace().color(pal.ink_soft));
+                        // the two big buttons, like a CDJ's: CUE (stop, back to the start) and PLAY / PAUSE
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if crate::learn::with(&d_id("start"), || widgets::transport_button(ui, pal, widgets::Transport::Cue, color, loaded)).clicked() {
+                                p.play.store(false, Relaxed);
+                                d.seek(0.0);
+                            }
+                            if crate::learn::with(&d_id("play"), || widgets::transport_button(ui, pal, widgets::Transport::Play { playing }, color, loaded)).clicked() {
+                                p.play.store(!playing, Relaxed);
+                            }
+                        });
+                        let (a_set, b_set) = (lv.a.is_some(), lv.b.is_some());
+                        // loop: A and B mark the start and end of what is heard; LOOP plays it; CLR forgets it
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let lc = |ui: &mut Ui, label: &str, id: &str, on: bool, enabled: bool, cmd: u32| {
+                                if crate::learn::with(&d_id(id), || widgets::caps_button_w(ui, pal, label, on, color, enabled, 6.0)).clicked() {
+                                    p.loop_cmd.store(cmd, Relaxed);
+                                }
+                            };
+                            lc(ui, "A", "loop_a", a_set, loaded && playing, LOOP_SET_A);
+                            lc(ui, "B", "loop_b", b_set, loaded && a_set, LOOP_SET_B);
+                            lc(ui, "Loop", "loop_on", lv.on, a_set && b_set, LOOP_TOGGLE);
+                            lc(ui, "Clr", "loop_clear", false, a_set, LOOP_CLEAR);
+                            let rev = p.rev.load(Relaxed);
+                            if crate::learn::with(&d_id("rev"), || widgets::caps_button_w(ui, pal, "Rev", rev, color, loaded, 6.0)).clicked() {
+                                p.rev.store(!rev, Relaxed);
+                            }
+                        });
+                        if d.info().failed.load(Relaxed) {
+                            ui.label(RichText::new("Could not open this song").color(pal.signal_text));
+                        }
+                    });
+                    if slot == 0 {
+                        ui.add_space(gap);
+                    }
+                }
+                "pitch" => {
+                    ui.vertical(|ui| {
+                        widgets::caption(ui, pal, "Pitch");
+                        let mut v = (pitch / PITCH_RANGE + 1.0) * 0.5;
+                        if crate::learn::with(&d_id("pitch"), || widgets::pitch_fader(ui, pal, "Pitch", &mut v, h_ctrl - 50.0, color, PITCH_RANGE * 100.0)) {
+                            p.pitch.set((v * 2.0 - 1.0) * PITCH_RANGE);
+                        }
+                        ui.label(RichText::new(format!("{:+.1}%", p.pitch.get() * 100.0)).monospace());
+                    });
+                }
+                "tone" => {
+                    ui.vertical(|ui| {
+                        ui.set_width(tone_w);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        widgets::caption(ui, pal, "Tone");
+                        widgets::tone_curve(ui, pal, p.bass_db.get(), p.treble_db.get(), vec2(tone_w, 70.0), color);
+                        ui.add_space(6.0);
+                        // bass and treble are knobs: noon is flat, fully left kills the band
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for (name, id, get) in [("Bass", "bass", &p.bass_db), ("Treble", "treble", &p.treble_db)] {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.set_width(KNOB);
+                                    widgets::caption(ui, pal, name);
+                                    let mut t = eq_db_to_fader(get.get());
+                                    if crate::learn::with(&d_id(id), || widgets::knob(ui, pal, name, &mut t, KNOB, color, 0.5, 0.5, 0.02)) {
+                                        get.set(eq_fader_to_db(t));
+                                    }
+                                    let db = get.get();
+                                    ui.label(RichText::new(if db <= -59.0 { "KILL".into() } else { format!("{db:+.0}") }).monospace().size(11.0));
+                                });
+                            }
+                        });
+                    });
+                }
+                _ => {
+                    ui.vertical(|ui| {
+                        widgets::caption(ui, pal, "Volume");
+                        // 0.75 is unity; above it is headroom (+12 dB at the top) for songs mastered very quietly
+                        let mut f = volume_gain_to_fader(p.volume.get());
+                        let ticks: Vec<f32> = [12.0, 6.0, 0.0, -6.0, -12.0, -24.0, -48.0].iter().map(|db| volume_db_to_fader(*db)).collect();
+                        if crate::learn::with(&d_id("volume"), || widgets::vfader(ui, pal, "Volume", &mut f, h_ctrl - 50.0, color, Some(p.peak.get().min(1.0)), &ticks, Some(0.75), 0.75)) {
+                            p.volume.set(volume_fader_to_gain(if (f - 0.75).abs() < 0.012 { 0.75 } else { f }));
+                        }
+                        let db = if p.volume.get() <= 1e-4 { "-inf".to_owned() } else { format!("{:+.0} dB", 20.0 * p.volume.get().log10()) };
+                        ui.label(RichText::new(db).monospace().size(11.0));
+                    });
+                }
+            }
+        }
+    });
+    mark_hit
+}
+
+/// The middle: the master spectrum, the headphone volume and the one crossfader,
+/// with each deck's headphone button at its end of the rail.
+pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<djcore::deck::DeckParams>; 2], underruns: u32, device: &str, cue_ready: bool) {
+    ui.vertical_centered(|ui| {
+        // post-mixer, so what you see is what leaves: every band's level along the whole spectrum
+        widgets::caption(ui, pal, "Main mix");
+        let bands: Vec<f32> = m.bands.iter().map(|b| b.get()).collect();
+        let h = (ui.available_height() - 290.0).clamp(70.0, 190.0);
+        widgets::spectrum(ui, pal, &bands, vec2(ui.available_width().min(300.0), h));
+        ui.add_space(8.0);
+        widgets::caption(ui, pal, "Phones");
+        let mut t = (m.cue_db.get() + 40.0) / 46.0;
+        let neutral = 34.0 / 46.0;
+        if crate::learn::with("mixer.phones", || widgets::knob(ui, pal, "Headphone volume", &mut t, 56.0, if cue_ready { pal.ink } else { pal.soft_line }, neutral, neutral, 0.02)) {
+            m.cue_db.set(if t == neutral { -6.0 } else { t * 46.0 - 40.0 });
+        }
+        ui.label(RichText::new(format!("{:+.0} dB", m.cue_db.get())).monospace().size(11.0));
+        ui.add_space(2.0);
+        let mut x = m.crossfader.get();
+        let total = ui.available_width().min(340.0);
+        let side = 44.0;
+        let (row, _) = ui.allocate_exact_size(vec2(total, 120.0), egui::Sense::hover());
+        let mid = egui::Rect::from_min_max(egui::pos2(row.left() + side, row.top()), egui::pos2(row.right() - side, row.bottom()));
+        let gains = crossfade_gains(x);
+        if ui.scope_builder(egui::UiBuilder::new().max_rect(mid), |ui| crate::learn::with("mixer.crossfader", || widgets::crossfader(ui, pal, &mut x, gains, mid.width()))).inner {
+            m.crossfader.set(x);
+        }
+        // the headphone buttons sit at the two ends of the rail (its height is 26 above the bottom)
+        let rail_y = row.bottom() - 26.0;
+        for (slot, params) in decks.into_iter().enumerate() {
+            let cx = if slot == 0 { row.left() + side * 0.5 } else { row.right() - side * 0.5 };
+            let rect = egui::Rect::from_center_size(egui::pos2(cx, rail_y), vec2(36.0, 28.0));
+            let on = params.cue.load(Relaxed);
+            let color = theme::account_color(pal, slot);
+            if ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| crate::learn::with(&format!("d{slot}.cue"), || widgets::phones_button(ui, pal, on, color, cue_ready))).inner.clicked() {
+                params.cue.store(!on, Relaxed);
+            }
+        }
+        widgets::caption(ui, pal, "Crossfader");
+        if !device.is_empty() {
+            ui.label(RichText::new(device).size(11.0).color(pal.ink_soft));
+        }
+        if underruns > 0 {
+            ui.label(RichText::new(format!("{underruns} buffer gaps")).size(11.0).color(pal.signal_text));
+        }
+    });
+}
