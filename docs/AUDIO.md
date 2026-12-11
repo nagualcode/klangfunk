@@ -43,6 +43,42 @@ how it sounds. On Linux under PipeWire, PipeWire may resample a device itself
 the trim and PipeWire fight, the symptom would be slow pitch wandering on the
 phones. Needs a real two-card session of ~30 minutes.
 
+## Two cards on Linux (PipeWire / PulseAudio)
+
+`cpal` reaches Linux sound through ALSA, where every card that the sound server
+is using is hidden and only `default`, `pipewire` and `pulse` remain: three
+names for one output. So the app also asks the server for its **sinks**
+(`src/pulse.rs`, `libpulse`; PipeWire answers the same interface) and offers each
+one by its description. A sink is saved as `pulse:<sink name>`, which survives
+reboots. It works inside Flatpak with the `--socket=pulseaudio` it already has.
+
+**How Mixxx does it** (read in `src/soundio/pipewireenumerator.cpp`, December 2026):
+PortAudio by default, and an optional native PipeWire backend that creates one
+filter node with a port per output and *links* it to the chosen sinks; the
+graph's single clock means it needs no drift handling there. We keep our own
+design (one stream per card, queue and speed trim) because it works the same
+on macOS and on any sound server, and it is already tested.
+
+| Choice | Why |
+|---|---|
+| One thread per sound-server output, writing when the sink has room | The sink's clock paces it; the headphone queue and its trim (above) absorb the difference between cards |
+| Stream pinned to its sink (`DONT_MOVE`) | Without it the server moves the stream to the default sink when its sink disappears: the headphones would play on the speakers |
+| Refuse a sink that is not in the list before opening | PipeWire gives a stream that asks for a missing sink the *default* sink, so a retry would put the headphones on the speakers |
+| The headphone output retries on its own every 2 s (`Engine::retry_cue`) | The main mix is not touched: no glitch for the room while a USB card is being plugged in |
+| A sound-server output is stereo, at 48 kHz | The server converts to the card's own rate |
+
+**Verified** (`cargo run --example audio_probe -- default pulse:<sink> 20 file.wav`,
+with a virtual PipeWire sink as the second card): the main mix on the default
+sink and the headphones on the other at once; a tone played in the headphones
+arrives at the other sink at the expected level (peak 0.184 = a 0.366 tone at
+the headphone gain, -6 dB); with the sink removed there is no headphone stream
+anywhere (nothing on the speakers), the retry reports "not connected" every
+second, and when the sink returns the sound resumes by itself.
+
+**Not verified.** Two real, different cards (USB interface plus the built-in
+one): this machine has one. Long-run drift between two real clocks on PipeWire
+(see above). The Flatpak build.
+
 ## Loop and reverse
 
 - Each deck keeps 47 s of what it consumed (`HIST`). A loop plays from that

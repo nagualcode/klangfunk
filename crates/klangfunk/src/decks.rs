@@ -228,7 +228,6 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
 pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<klangfunk_core::deck::DeckParams>; 2], underruns: u32, device: &str, cue_ready: bool, cpu: f32, audio_load: f32) {
     ui.vertical_centered(|ui| {
         // post-mixer, so what you see is what leaves: every band's level along the whole spectrum
-        widgets::caption(ui, pal, "Main mix");
         let bands: Vec<f32> = m.bands.iter().map(|b| b.get()).collect();
         let h = (ui.available_height() - 290.0).clamp(70.0, 190.0);
         widgets::spectrum(ui, pal, &bands, vec2(ui.available_width().min(300.0), h));

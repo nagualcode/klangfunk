@@ -15,23 +15,38 @@ the only carrier (`accessibility.md`): the shape repeats the meaning.
 
 ## Tokens
 
-Same family as Tonsetzer (`crates/app/src/theme.rs`), so the two apps are
-siblings. Fonts: Jost (interface), Josefin Sans (titles and the wordmark).
+The colours are taken from Sanzo Wada's *Dictionary of Colour Combinations*
+(`lab/wada-colours`). **Night is the default look**: a dark room, so the two
+decks glow instead of sitting on paper. Day keeps the same pigments on warm paper.
 
-| Role | Name | Value | Contrast (on paper) |
+| Role | Wada name | Night | Day |
 | --- | --- | --- | --- |
-| Surface | Paper | `#F3EEE1` | n/a |
-| Surface, alternate | Paper 2 | `#E9E3D3` | n/a |
-| Content | Ink | `#2C2C2C` | 11.6:1 |
-| Content, secondary | Ink soft | `#67625A` | 5.2:1 |
-| Rules | Rule / Soft line | `#D9D2C1` / `#BFB8A8` | non-text |
-| Account A | Petrol | `#3B7B9E` | 3.8:1 (large/graphic) |
-| Account B | Mustard | `#F6C000` | graphic only; text on it is Ink (9.0:1) |
-| Signal | Terracotta | `#E65F3E` | **recording only in Tonsetzer; here: clipping and errors only** |
+| Room | Deep Indigo / Dark Tyrian Blue | `#0A1D33` / `#122F49` | `#F1ECD9` / `#E5E1CB` (warm paper) |
+| Content | Sulpher Yellow, lightened | `#F3EDD2` | `#0F2438` |
+| Content, secondary | Glaucous Green | `#A9C4BB` | `#4A5C63` |
+| Account A (circle) | Benzol Green | `#00B3A6` | `#00776F` |
+| Account B (square) | Yellow Orange | `#F99D1B` | `#EB6A12` |
+| Clipping, errors | Carmine | `#E33A4E` (text `#F79098`) | `#CC1236` (text `#A8102D`) |
 
-Text on a pigment is chosen by measured contrast (`theme::text_on`), as in
-Tonsetzer. Dark appearance follows the system with the OKLab remap Tonsetzer
-already has; there is no app switch (`dark-mode.md`).
+**The room listens.** The surfaces take a little of the colour of whichever deck
+is sounding, in proportion to what the crossfader lets through (at most 11 % at
+night, 6 % by day), easing over 0.6 s. With both decks up the room sits between
+teal and orange; with none playing it is the plain palette. Text contrast is
+tested at full tint (`theme::tests`). Deck B's orange on the day paper is 2.5:1
+(a large shape that also carries its meaning by being a square); everything else
+meets 3:1 for graphics and 4.5:1 for text.
+
+## The name
+
+The wordmark is drawn, not typeset (`crates/klangfunk/src/logo.rs`, one
+geometry for the app and for the SVG files in `docs/logo`):
+
+- **KLANG** stands on the line, evenly spaced: the steady beat.
+- **FUNK** is syncopated: its letters sit off the line, up, down, up, down.
+- **G** is a record: the groove ring, the tonearm, the spindle.
+- The first **K** ends in deck A's circle and the last in deck B's square: the
+  word starts on one deck and ends on the other. The icon is that K alone,
+  joining the circle and the square.
 
 Type scale (pt): 10 floor on desktop (`typography.md`: 10 minimum), 13 body,
 15 list titles, 20 deck titles, 28 wordmark. Spacing on a 4 pt grid.

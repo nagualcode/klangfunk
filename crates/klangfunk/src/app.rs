@@ -4,7 +4,7 @@ use crate::{
     engine::{Engine, Login},
     settings::Settings,
     theme::{self, Pal},
-    widgets::{self, Mark},
+    widgets,
 };
 use klangfunk_library::{Library, Track};
 use klangfunk_spotify::webapi::{self, PlaylistRef, WebApi};
@@ -59,6 +59,8 @@ pub struct App {
     pub(crate) confirm_delete: Option<u64>,
     pub(crate) midi: Arc<crate::midi::Shared>,
     pub(crate) midi_port: Option<crate::midi::Port>,
+    /// When the ports were last looked at, to notice a controller plugged or unplugged.
+    pub(crate) midi_scan: std::time::Instant,
     /// Drives the controller's lights while one is connected.
     pub(crate) led_driver: Option<crate::leds::Driver>,
     pub(crate) led_panel: bool,
@@ -75,6 +77,7 @@ pub struct App {
     pub(crate) played_at: std::time::Instant,
     /// When the sound card was last tried again after its stream failed.
     pub(crate) audio_retry: Option<std::time::Instant>,
+    pub(crate) cue_retry: Option<std::time::Instant>,
     /// The app's CPU use (percent of one core), measured about once a second: (when, cpu seconds then, last value).
     pub(crate) cpu: (std::time::Instant, f64, f32),
     /// The song being previewed.
@@ -134,7 +137,7 @@ impl App {
     #[doc(hidden)]
     pub fn demo_menu(&mut self, which: &str) {
         use crate::{engine::OutputInfo, menus::Menu};
-        self.outputs = vec![OutputInfo { name: "MacBook Pro Speakers".into(), max_channels: 2 }, OutputInfo { name: "Scarlett 4i4 USB".into(), max_channels: 4 }];
+        self.outputs = vec![OutputInfo { name: "MacBook Pro Speakers".into(), label: "MacBook Pro Speakers".into(), max_channels: 2 }, OutputInfo { name: "Scarlett 4i4 USB".into(), label: "Scarlett 4i4 USB".into(), max_channels: 4 }];
         self.settings.output_device = "Scarlett 4i4 USB".into();
         self.settings.cue_mode = "pair".into();
         self.settings.cue_db = -9.0;
@@ -209,6 +212,7 @@ impl App {
             confirm_delete: None,
             midi: crate::midi::Shared::new([Default::default(), Default::default()], Default::default()),
             midi_port: None,
+            midi_scan: std::time::Instant::now(),
             led_driver: None,
             led_panel: false,
             selected_row: Default::default(),
@@ -218,6 +222,7 @@ impl App {
             played: Default::default(),
             played_at: std::time::Instant::now(),
             audio_retry: None,
+            cue_retry: None,
             cpu: (std::time::Instant::now(), 0.0, 0.0),
             preview_id: None,
             search_hits: Default::default(),
@@ -600,7 +605,34 @@ impl App {
         }
     }
 
+    /// The window covers the whole screen, dock and panels included (the system's own
+    /// full screen: a Space on the Mac, an exclusive surface on Wayland and X11).
+    pub(crate) fn toggle_fullscreen(ctx: &egui::Context) {
+        let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+    }
+
+    /// Every two seconds: connects to the saved controller when it shows up
+    /// (plugged in later, or its ALSA number changed) and lets go when it leaves.
+    fn watch_midi(&mut self) {
+        if self.midi_scan.elapsed() < std::time::Duration::from_secs(2) || self.settings.midi_input.is_empty() {
+            return;
+        }
+        self.midi_scan = std::time::Instant::now();
+        let ports = crate::midi::list_ports();
+        let present = crate::midi::match_name(&self.settings.midi_input, ports.iter().map(String::as_str)).is_some();
+        match (&self.midi_port, present) {
+            (None, true) => self.connect_midi(),
+            (Some(_), false) => {
+                self.connect_midi();
+                self.midi_error = Some(format!("{} was unplugged", self.settings.midi_input));
+            }
+            _ => {}
+        }
+    }
+
     fn poll(&mut self) {
+        self.watch_midi();
         for slot in 0..2 {
             if !self.then_library[slot] {
                 continue;
@@ -628,6 +660,14 @@ impl App {
                     Err(m) => self.status = format!("Sound card: {m}. Trying again…"),
                 }
             }
+        }
+        // the headphone output alone: when it is down, look for it again every 2 s
+        if let Ok(e) = &mut self.engine
+            && e.cue_wanted_but_down(&cfg)
+            && self.cue_retry.is_none_or(|t| t.elapsed().as_secs() >= 2)
+        {
+            self.cue_retry = Some(std::time::Instant::now());
+            e.retry_cue(&cfg);
         }
         self.poll_history();
         self.poll_wheel();
@@ -742,30 +782,27 @@ impl App {
     // ---- the accounts window ---------------------------------------------
 
     fn top_bar(&mut self, ui: &mut Ui, pal: &Pal) {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(8.0);
-            // the logo is the app menu: sound card, Spotify app, reset
-            let galley = ui.painter().layout_no_wrap("KlangFunk".into(), theme::title_font(26.0), pal.ink);
-            let (rect, resp) = ui.allocate_exact_size(vec2(48.0 + galley.size().x + 22.0, 40.0), egui::Sense::click());
-            let open = self.menu == Some(crate::menus::Menu::App);
-            let p = ui.painter();
-            if resp.hovered() || open {
-                p.rect_filled(rect, 0.0, pal.paper2);
-            }
-            let c = rect.left_center() + vec2(24.0, 0.0);
-            widgets::mark(p, Mark::Square, c + vec2(8.0, 4.0), 9.0, pal.b);
-            widgets::mark(p, Mark::Circle, c + vec2(-6.0, -2.0), 11.0, pal.a);
-            p.galley(rect.left_center() + vec2(48.0, -galley.size().y * 0.5), galley.clone(), pal.ink);
-            widgets::triangle(p, egui::pos2(rect.right() - 12.0, rect.center().y), open, pal.ink_soft);
-            if resp.has_focus() {
-                p.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, pal.ink), egui::StrokeKind::Outside);
-            }
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "KlangFunk menu: sound card, Spotify app, reset"));
-            self.opener_rects.push(rect);
-            if resp.clicked() {
-                self.open_menu(crate::menus::Menu::App);
-            }
-        });
+        // the logo, in the middle, is the app menu: sound card, Spotify app, reset
+        const MARK: f32 = 18.0;
+        let word_w = crate::logo::wordmark().1 * MARK / crate::logo::CAP;
+        let bar = ui.max_rect();
+        // equal room on both sides of the word, so the word (not the whole button) is the one centred
+        let rect = egui::Rect::from_center_size(bar.center(), vec2(word_w + 2.0 * 34.0, 40.0));
+        let resp = ui.interact(rect, ui.id().with("app-menu"), egui::Sense::click());
+        let open = self.menu == Some(crate::menus::Menu::App);
+        let p = ui.painter();
+        if resp.hovered() || open {
+            p.rect_filled(rect, 0.0, pal.paper2);
+        }
+        crate::logo::paint(p, pal, egui::pos2(rect.left() + 34.0, rect.center().y), MARK);
+        if resp.has_focus() {
+            p.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, pal.ink), egui::StrokeKind::Outside);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "KlangFunk menu: sound card, Spotify app, reset"));
+        self.opener_rects.push(rect);
+        if resp.clicked() {
+            self.open_menu(crate::menus::Menu::App);
+        }
     }
 
     /// The MIDI wheel moves the song, far more gently than the record on screen:
@@ -901,9 +938,31 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::L)) {
             self.learn_toggle();
         }
+        // F11, Alt+Enter, Ctrl+Cmd+F (the Mac's own): real full screen, on and off
+        let key = ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::F11)
+                || i.consume_key(egui::Modifiers::ALT, egui::Key::Enter)
+                || i.consume_key(egui::Modifiers { ctrl: true, mac_cmd: true, ..Default::default() }, egui::Key::F)
+        });
+        if key {
+            Self::toggle_fullscreen(ui.ctx());
+        }
         // Cmd+, (Ctrl+, elsewhere) opens the app menu, like Settings on the Mac
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.open_menu(crate::menus::Menu::App);
+        }
+        // the room takes the colour of whichever deck is sounding, as far as the crossfader lets it
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (la, lb) = match &self.engine {
+                Ok(e) => {
+                    let (ga, gb) = e.mixer.curve().gains(e.mixer.crossfader.get());
+                    let on = |i: usize| e.decks[i].params.play.load(Relaxed);
+                    (if on(0) { ga } else { 0.0 }, if on(1) { gb } else { 0.0 })
+                }
+                Err(_) => (0.0, 0.0),
+            };
+            theme::set_stage(ui.ctx(), la, lb);
         }
         let pal = theme::pal(ui.ctx());
         for slot in 0..2 {
@@ -912,7 +971,7 @@ impl App {
             }
         }
 
-        egui::Panel::top("top").exact_size(48.0).show(ui, |ui| self.top_bar(ui, &pal));
+        egui::Panel::top("top").exact_size(48.0).show_separator_line(false).show(ui, |ui| self.top_bar(ui, &pal));
         // the library grows with its zoom: each zoom step (25%) has its own remembered height,
         // starting taller than the one before, so large text has room for more than a row
         // While the ruler is open the panel holds still, or the ruler's button would move under the pointer

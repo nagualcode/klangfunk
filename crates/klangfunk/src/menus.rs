@@ -36,6 +36,11 @@ fn pair_label(pair: usize) -> String {
     format!("Outputs {}+{}", 2 * pair + 1, 2 * pair + 2)
 }
 
+/// The name of a saved output as the menu shows it (a card that is not plugged in keeps its saved name).
+fn output_label(outputs: &[engine::OutputInfo], name: &str) -> String {
+    outputs.iter().find(|o| o.name == name).map(|o| o.label.clone()).unwrap_or_else(|| format!("{} (not found)", name.strip_prefix(crate::pulse::PREFIX).unwrap_or(name)))
+}
+
 impl App {
     pub(crate) fn open_menu(&mut self, m: Menu) {
         if m == Menu::App {
@@ -221,6 +226,12 @@ impl App {
             ui.label(RichText::new("KlangFunk").font(theme::title_font(20.0)));
         });
 
+        // ---- window
+        let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if widgets::caps_button(ui, pal, if full { "Leave full screen (F11)" } else { "Full screen (F11)" }, full, pal.ink, true).clicked() {
+            App::toggle_fullscreen(ui.ctx());
+        }
+
         // ---- sound card
         section(ui, pal, "Sound card");
         let mut cfg = self.settings.audio();
@@ -232,10 +243,10 @@ impl App {
         let pairs = (max_ch / 2).max(1);
         egui::Grid::new("audio-grid").num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
             ui.label("Output");
-            egui::ComboBox::from_id_salt("out-device").width(280.0).selected_text(if cfg.device.is_empty() { "System default".to_owned() } else { cfg.device.clone() }).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("out-device").width(280.0).selected_text(if cfg.device.is_empty() { "System default".to_owned() } else { output_label(&self.outputs, &cfg.device) }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut cfg.device, String::new(), "System default");
                 for o in &self.outputs {
-                    ui.selectable_value(&mut cfg.device, o.name.clone(), format!("{} ({} ch)", o.name, o.max_channels));
+                    ui.selectable_value(&mut cfg.device, o.name.clone(), format!("{} ({} ch)", o.label, o.max_channels));
                 }
             });
             ui.end_row();
@@ -269,9 +280,9 @@ impl App {
 
             if cfg.route.cue == CueRoute::Device {
                 ui.label("Headphone card");
-                egui::ComboBox::from_id_salt("out-cue-device").width(280.0).selected_text(if cfg.cue_device.is_empty() { "Choose…".to_owned() } else { cfg.cue_device.clone() }).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("out-cue-device").width(280.0).selected_text(if cfg.cue_device.is_empty() { "Choose…".to_owned() } else { output_label(&self.outputs, &cfg.cue_device) }).show_ui(ui, |ui| {
                     for o in &self.outputs {
-                        ui.selectable_value(&mut cfg.cue_device, o.name.clone(), o.name.clone());
+                        ui.selectable_value(&mut cfg.cue_device, o.name.clone(), o.label.clone());
                     }
                 });
                 ui.end_row();

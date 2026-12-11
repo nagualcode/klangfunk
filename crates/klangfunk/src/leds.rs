@@ -349,8 +349,8 @@ fn open(name: &str) -> Option<midir::MidiOutputConnection> {
     }
     let out = midir::MidiOutput::new("KlangFunk").ok()?;
     let ports = out.ports();
-    let named = |p: &midir::MidiOutputPort| out.port_name(p).unwrap_or_default();
-    let port = ports.iter().find(|p| named(p) == name).or_else(|| ports.iter().find(|p| named(p).contains(name) || (!named(p).is_empty() && name.contains(&named(p)))))?.clone();
+    let names: Vec<String> = ports.iter().map(|p| out.port_name(p).unwrap_or_default()).collect();
+    let port = ports[crate::midi::match_name(name, names.iter().map(String::as_str))?].clone();
     out.connect(&port, "klangfunk-leds").ok()
 }
 

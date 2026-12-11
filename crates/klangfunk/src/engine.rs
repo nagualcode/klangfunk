@@ -406,7 +406,10 @@ impl Default for AudioConfig {
 /// One sound card output, as the audio host reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputInfo {
+    /// What is saved in the settings (`pulse:<sink>` for a sound-server output).
     pub name: String,
+    /// What the menu shows.
+    pub label: String,
     /// The most channels any of its f32 modes has.
     pub max_channels: usize,
 }
@@ -415,17 +418,30 @@ pub struct OutputInfo {
 /// (CoreAudio on macOS, ALSA/PipeWire/JACK on Linux through cpal).
 pub fn list_outputs() -> Vec<OutputInfo> {
     let host = cpal::default_host();
-    host.output_devices()
+    let sinks = crate::pulse::list_sinks();
+    let mut out: Vec<OutputInfo> = host
+        .output_devices()
         .map(|it| {
             it.filter_map(|d| {
                 let name = d.name().ok()?;
+                // with a sound server, "pipewire" and "pulse" are only other names for its default
+                // (and its raw ALSA plugs: hw:, plughw:, surround, hdmi, dmix... are not cards, only ways in)
+                if !sinks.is_empty() {
+                    return None;
+                }
                 let max_channels = d.supported_output_configs().ok()?.filter(|c| c.sample_format() == SampleFormat::F32).map(|c| c.channels() as usize).max().unwrap_or(2);
-                Some(OutputInfo { name, max_channels })
+                Some(OutputInfo { label: name.clone(), name, max_channels })
             })
             .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // each card the sound server has, by name: this is how two cards are told apart
+    out.extend(sinks.into_iter().map(|s| OutputInfo { name: format!("{}{}", crate::pulse::PREFIX, s.name), label: s.description, max_channels: s.channels.max(2) }));
+    out
 }
+
+/// The rate used for a sound-server output: the server converts to the card's own.
+const PULSE_RATE: u32 = 48_000;
 
 /// The device and stream config for `cfg`: the smallest f32 mode with enough
 /// channels for the route, at the device's preferred sample rate.
@@ -505,6 +521,13 @@ pub struct Engine {
     core: Arc<Mutex<Mixer>>,
     stream: Option<cpal::Stream>,
     cue_stream: Option<cpal::Stream>,
+    /// The headphones (or the main mix) on a sound-server output instead of a `cpal` stream.
+    cue_pulse: Option<crate::pulse::Playback>,
+    master_pulse: Option<crate::pulse::Playback>,
+    /// Set when the headphone output went away (unplugged, server restarted).
+    pub cue_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// The main mix's rate: what the headphone queue is filled at.
+    master_rate: u32,
     /// The headphone route in use (kept here so the interface never has to take the audio lock).
     cue_route: CueRoute,
     /// Set by the audio thread when the sound card's stream failed (unplugged, changed).
@@ -546,6 +569,10 @@ impl Engine {
             })),
             stream: None,
             cue_stream: None,
+            cue_pulse: None,
+            master_pulse: None,
+            cue_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            master_rate: 48_000,
             cue_route: CueRoute::Off,
             audio_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             audio_load: Arc::new(klangfunk_core::atomic::AtomicF32::new(0.0)),
@@ -561,11 +588,44 @@ impl Engine {
     /// queues; only the output changes. On error the engine stays silent.
     pub fn open_audio(&mut self, cfg: &AudioConfig) -> Result<(), String> {
         self.stream = None;
+        self.master_pulse = None;
         self.cue_stream = None;
+        self.cue_pulse = None;
         self.cue_error = None;
+        self.cue_lost.store(false, std::sync::atomic::Ordering::Relaxed);
         self.channels = 0;
-        let (device, config) = pick(cfg)?;
         self.cue_route = cfg.route.cue;
+        // the main mix on a sound-server output: its own thread, paced by that card
+        if let Some(sink) = cfg.device.strip_prefix(crate::pulse::PREFIX) {
+            if cfg.route.channels_needed() > 2 {
+                return Err("a sound-server output is stereo: choose Outputs 1+2".into());
+            }
+            {
+                let mut m = self.core.lock().map_err(|_| "audio lock")?;
+                m.set_rate(PULSE_RATE);
+                m.route = cfg.route;
+                m.cue_tx = None;
+            }
+            self.master_rate = PULSE_RATE;
+            self.attach_cue(cfg);
+            let (core, load) = (self.core.clone(), self.audio_load.clone());
+            let play = crate::pulse::Playback::start(sink, "KlangFunk main mix", PULSE_RATE, 2, 40, self.audio_lost.clone(), move |data| match core.try_lock() {
+                Ok(mut m) => {
+                    let t = std::time::Instant::now();
+                    m.render(data, 2);
+                    let used = t.elapsed().as_secs_f32() / ((data.len() / 2) as f32 / PULSE_RATE as f32).max(1e-6);
+                    let old = load.get();
+                    load.set(if used > old { used } else { old + (used - old) * 0.02 });
+                }
+                Err(_) => data.fill(0.0),
+            })?;
+            self.master_pulse = Some(play);
+            self.channels = 2;
+            self.device_name = sink.to_owned();
+            self.audio_lost.store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
+        let (device, config) = pick(cfg)?;
         let channels = config.channels as usize;
         {
             let mut m = self.core.lock().map_err(|_| "audio lock")?;
@@ -573,17 +633,8 @@ impl Engine {
             m.route = cfg.route;
             m.cue_tx = None;
         }
-        // headphones on their own card: a queue carries the cue bus across
-        if cfg.route.cue == CueRoute::Device {
-            match self.open_cue_device(&cfg.cue_device, config.sample_rate.0, cfg.cue_delay_ms) {
-                Ok(tx) => {
-                    if let Ok(mut m) = self.core.lock() {
-                        m.cue_tx = Some(tx);
-                    }
-                }
-                Err(m) => self.cue_error = Some(m),
-            }
-        }
+        self.master_rate = config.sample_rate.0;
+        self.attach_cue(cfg);
         let core = self.core.clone();
         let lost = self.audio_lost.clone();
         let load = self.audio_load.clone();
@@ -629,10 +680,51 @@ impl Engine {
         self.device_name = name.into();
     }
 
+    /// Headphones on their own card: a queue carries the cue bus across. A failure is
+    /// kept in `cue_error` (the main mix still plays).
+    fn attach_cue(&mut self, cfg: &AudioConfig) {
+        if cfg.route.cue != CueRoute::Device {
+            return;
+        }
+        match self.open_cue_device(&cfg.cue_device, self.master_rate, cfg.cue_delay_ms) {
+            Ok(tx) => {
+                if let Ok(mut m) = self.core.lock() {
+                    m.cue_tx = Some(tx);
+                }
+            }
+            Err(m) => self.cue_error = Some(m),
+        }
+    }
+
+    /// Whether the headphone output wants (re)opening: wanted, and not running.
+    pub fn cue_wanted_but_down(&self, cfg: &AudioConfig) -> bool {
+        cfg.route.cue == CueRoute::Device && !cfg.cue_device.is_empty() && (!self.cue_ready() || self.cue_lost.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Opens the headphone output again without touching the main mix (it went
+    /// away and came back, or was not there at the start).
+    pub fn retry_cue(&mut self, cfg: &AudioConfig) {
+        self.cue_stream = None;
+        self.cue_pulse = None;
+        self.cue_error = None;
+        self.cue_lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut m) = self.core.lock() {
+            m.cue_tx = None;
+        }
+        self.attach_cue(cfg);
+    }
+
     /// Opens the headphone card as its own stream. The master callback fills a
     /// queue with the cue bus at `src_rate`; this stream reads it, resampling
     /// (the two cards' clocks differ) and nudging the speed to hold the fill.
     fn open_cue_device(&mut self, name: &str, src_rate: u32, delay_ms: u32) -> Result<klangfunk_core::ring::RingTx, String> {
+        if let Some(sink) = name.strip_prefix(crate::pulse::PREFIX) {
+            let (tx, rx) = klangfunk_core::ring::ring();
+            let mut reader = klangfunk_core::cue_reader::CueReader::new(rx, src_rate, PULSE_RATE, delay_ms);
+            let play = crate::pulse::Playback::start(sink, "KlangFunk headphones", PULSE_RATE, 2, 40, self.cue_lost.clone(), move |data| reader.render(data, 2))?;
+            self.cue_pulse = Some(play);
+            return Ok(tx);
+        }
         let host = cpal::default_host();
         let device = host
             .output_devices()
@@ -670,7 +762,7 @@ impl Engine {
             CueRoute::Off => false,
             CueRoute::SplitMono => self.channels >= 2,
             CueRoute::Pair(p) => self.channels >= 2 * p + 2,
-            CueRoute::Device => self.cue_stream.is_some(),
+            CueRoute::Device => (self.cue_stream.is_some() || self.cue_pulse.is_some()) && !self.cue_lost.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 }

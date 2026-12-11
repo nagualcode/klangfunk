@@ -420,9 +420,39 @@ impl Shared {
     }
 }
 
-/// The input ports the system offers.
+/// A port name without the part that changes between plugs and boots. ALSA
+/// (Linux) ends names with the client and port number ("DJControl Compact:DJControl
+/// Compact MIDI 1 24:0"); that number is different after every replug, so a saved
+/// name would never match again. Other systems' names come back unchanged.
+pub fn stable_name(name: &str) -> String {
+    if let Some((head, tail)) = name.rsplit_once(' ')
+        && tail.split_once(':').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
+    {
+        return head.trim_end().to_owned();
+    }
+    name.trim().to_owned()
+}
+
+/// Picks the port that `wanted` (a saved name, or one from `list_ports`) means:
+/// the same name, else the same name without the ALSA numbers, else one that
+/// contains the other (a driver that adds or drops a suffix).
+pub fn match_name<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str> + Clone) -> Option<usize> {
+    let want = stable_name(wanted).to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let stable: Vec<String> = names.clone().into_iter().map(|n| stable_name(n).to_lowercase()).collect();
+    let raw: Vec<&str> = names.into_iter().collect();
+    raw.iter().position(|n| *n == wanted).or_else(|| stable.iter().position(|n| *n == want)).or_else(|| stable.iter().position(|n| !n.is_empty() && (n.contains(&want) || want.contains(n.as_str()))))
+}
+
+/// The input ports the system offers, as names that survive a replug.
+/// (When two ports would end up with the same name the full names are kept.)
 pub fn list_ports() -> Vec<String> {
-    midir::MidiInput::new("KlangFunk").map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()).unwrap_or_default()
+    let Ok(m) = midir::MidiInput::new("KlangFunk") else { return vec![] };
+    let raw: Vec<String> = m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect();
+    let stable: Vec<String> = raw.iter().map(|n| stable_name(n)).collect();
+    raw.iter().zip(&stable).map(|(r, s)| if stable.iter().filter(|o| *o == s).count() > 1 { r.clone() } else { s.clone() }).collect()
 }
 
 /// The open connection to one controller.
@@ -433,8 +463,13 @@ pub struct Port {
 
 pub fn connect(name: &str, shared: Arc<Shared>) -> Result<Port, String> {
     let input = midir::MidiInput::new("KlangFunk").map_err(|e| e.to_string())?;
-    let port = input.ports().into_iter().find(|p| input.port_name(p).is_ok_and(|n| n == name)).ok_or_else(|| format!("{name} is not connected"))?;
-    let conn = input.connect(&port, "klangfunk-in", move |_, msg, _| shared.handle(msg), ()).map_err(|e| e.to_string())?;
+    let ports = input.ports();
+    let names: Vec<String> = ports.iter().map(|p| input.port_name(p).unwrap_or_default()).collect();
+    let Some(i) = match_name(name, names.iter().map(String::as_str)) else {
+        let seen = if names.is_empty() { "no MIDI ports found".to_owned() } else { format!("ports seen: {}", names.join(", ")) };
+        return Err(format!("{name} is not connected ({seen})"));
+    };
+    let conn = input.connect(&ports[i], "klangfunk-in", move |_, msg, _| shared.handle(msg), ()).map_err(|e| e.to_string())?;
     Ok(Port { name: name.to_owned(), _conn: conn })
 }
 
@@ -665,5 +700,27 @@ mod combo_tests {
         s.handle(&[0xB0, 21, 0]);
         s.handle(&[0x80, 40, 0]);
         assert!(s.decks[0].treble_db.get() < treble - 1.0 && s.decks[0].bass_db.get() == bass);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn alsa_numbers_are_dropped_and_other_names_are_kept() {
+        assert_eq!(stable_name("DJControl Compact:DJControl Compact MIDI 1 24:0"), "DJControl Compact:DJControl Compact MIDI 1");
+        assert_eq!(stable_name("DJControl Starlight"), "DJControl Starlight");
+        assert_eq!(stable_name("IAC Driver Bus 1"), "IAC Driver Bus 1");
+    }
+
+    #[test]
+    fn a_saved_name_finds_its_port_after_the_number_changed() {
+        let now = ["Midi Through:Midi Through Port-0 14:0", "DJControl Compact:DJControl Compact MIDI 1 28:0"];
+        assert_eq!(match_name("DJControl Compact:DJControl Compact MIDI 1 24:0", now), Some(1));
+        assert_eq!(match_name("DJControl Compact:DJControl Compact MIDI 1", now), Some(1));
+        assert_eq!(match_name("DJControl Compact", now), Some(1), "an older, shorter name still works");
+        assert_eq!(match_name("Other", now), None);
+        assert_eq!(match_name("", now), None);
     }
 }

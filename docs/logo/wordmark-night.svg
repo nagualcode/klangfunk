@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1106" height="203" viewBox="0 0 69.10 12.70">
+<rect width="100%" height="100%" fill="#0A1D33"/>
+<g transform="translate(2 2.85)">
+<path d="M0.85 0.00 L0.85 7.00" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1.00 3.90 L4.90 1.15" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<circle cx="4.90" cy="1.15" r="1.15" fill="#00B3A6"/>
+<polygon points="1.90,1.98 6.11,7.00 3.89,7.00 1.90,4.62" fill="#F3EDD2"/>
+<path d="M8.55 0.00 L8.55 7.00" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M7.70 6.15 L11.90 6.15" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<polygon points="13.42,7.00 15.18,7.00 17.18,0.00 15.42,0.00" fill="#F3EDD2"/>
+<polygon points="17.42,7.00 19.18,7.00 17.18,0.00 15.42,0.00" fill="#F3EDD2"/>
+<path d="M14.80 4.90 L17.80 4.90" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M21.55 0.00 L21.55 7.00" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M25.40 0.00 L25.40 7.00" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<polygon points="20.69,0.00 22.61,0.00 26.26,7.00 24.34,7.00" fill="#F3EDD2"/>
+<path d="M33.55 1.95 L33.38 1.72 L33.18 1.51 L32.97 1.32 L32.73 1.15 L32.48 1.01 L32.22 0.90 L31.95 0.81 L31.66 0.76 L31.38 0.73 L31.09 0.73 L30.81 0.76 L30.53 0.82 L30.25 0.91 L29.99 1.03 L29.74 1.17 L29.51 1.34 L29.30 1.53 L29.10 1.74 L28.93 1.97 L28.79 2.22 L28.67 2.48 L28.58 2.75 L28.51 3.03 L28.48 3.32 L28.48 3.61 L28.50 3.89 L28.56 4.17 L28.64 4.45 L28.75 4.71 L28.89 4.96 L29.06 5.20 L29.24 5.42 L29.45 5.61 L29.68 5.79 L29.92 5.94 L30.18 6.06 L30.45 6.16 L30.73 6.23 L31.02 6.27 L31.30 6.27 L31.59 6.25 L31.87 6.20 L32.15 6.13 L32.41 6.02 L32.67 5.89 L32.91 5.73 L33.13 5.54 L33.33 5.34 L33.51 5.11 L33.66 4.87 L33.79 4.62 L33.89 4.35 L33.97 4.07 L34.01 3.79 L34.03 3.50" fill="none" stroke="#F3EDD2" stroke-width="1.45" stroke-linejoin="round"/>
+<path d="M34.03 3.50 L32.60 3.50" fill="none" stroke="#F3EDD2" stroke-width="1.15" stroke-linejoin="round"/>
+<circle cx="31.25" cy="3.50" r="0.62" fill="#F3EDD2"/>
+<path d="M39.20 -0.85 L39.20 6.15" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M38.35 0.00 L42.95 0.00" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M38.35 2.65 L41.85 2.65" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M45.30 0.85 L45.30 4.90 L45.31 5.12 L45.35 5.34 L45.40 5.55 L45.48 5.75 L45.58 5.95 L45.70 6.13 L45.84 6.31 L45.99 6.46 L46.17 6.60 L46.35 6.72 L46.55 6.82 L46.75 6.90 L46.96 6.95 L47.18 6.99 L47.40 7.00 L47.62 6.99 L47.84 6.95 L48.05 6.90 L48.25 6.82 L48.45 6.72 L48.63 6.60 L48.81 6.46 L48.96 6.31 L49.10 6.13 L49.22 5.95 L49.32 5.75 L49.40 5.55 L49.45 5.34 L49.49 5.12 L49.50 4.90 L49.50 0.85" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M52.70 -0.85 L52.70 6.15" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M56.55 -0.85 L56.55 6.15" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<polygon points="51.84,-0.85 53.76,-0.85 57.41,6.15 55.49,6.15" fill="#F3EDD2"/>
+<path d="M59.75 0.85 L59.75 7.85" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<polygon points="59.90,3.56 62.68,0.85 65.12,0.85 59.90,5.94" fill="#F3EDD2"/>
+<path d="M60.80 4.15 L63.80 6.70" fill="none" stroke="#F3EDD2" stroke-width="1.7" stroke-linejoin="round"/>
+<rect x="62.65" y="5.55" width="2.3" height="2.3" fill="#F99D1B"/>
+</g>
+</svg>

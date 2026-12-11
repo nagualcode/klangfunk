@@ -6,14 +6,19 @@ mod art;
 mod browser;
 mod decks;
 mod demo;
-mod engine;
+#[doc(hidden)]
+pub mod engine;
 mod learn;
 mod ledpanel;
 mod leds;
 mod menus;
 mod midi;
 mod project;
+#[doc(hidden)]
+pub mod pulse;
 mod settings;
+#[doc(hidden)]
+pub mod logo;
 pub mod theme;
 mod widgets;
 

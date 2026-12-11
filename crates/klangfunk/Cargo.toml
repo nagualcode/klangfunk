@@ -27,5 +27,10 @@ serde_json = "1"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
+# Linux: the sound server's own sinks (PipeWire answers through its Pulse interface),
+# so the headphones can go to one card and the house to another
+[target.'cfg(target_os = "linux")'.dependencies]
+libpulse-binding = { version = "2", default-features = false }
+
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
