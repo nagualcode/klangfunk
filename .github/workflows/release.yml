@@ -1,0 +1,30 @@
+name: Release Flatpak
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: KlangFunk-x86_64.flatpak
+          manifest-path: packaging/flatpak/com.jardimsonoro.KlangFunk.yml
+          arch: x86_64
+          cache-key: flatpak-builder-${{ github.sha }}
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: KlangFunk-x86_64.flatpak
+          generate_release_notes: true
