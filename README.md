@@ -28,7 +28,6 @@ macOS and Linux are the homes it was built on. A Flatpak recipe lives in `packag
 ## Good to know
 
 - It plays through [librespot](https://github.com/librespot-org/librespot), which is not an official Spotify client. This is a personal project and has nothing to do with Spotify. Keep to their terms and use it for your own listening.
-- Songs live in memory only while they are on a deck and are gone when you eject them.
 - The design notes (why the circle and the square, why the paper colour) are in `docs/DESIGN.md`; the audio decisions are in `docs/AUDIO.md`.
 
 ## Hack on it
