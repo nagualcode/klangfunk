@@ -1,6 +1,6 @@
 # KlangFunk
 
-Two decks, one crossfader, and your Spotify. A little DJ mixer for the living room, the kitchen party and the friend who "just wants to try".
+Two decks, one crossfader, and your Spotify. 
 
 ![KlangFunk](docs/screenshot.png)
 
