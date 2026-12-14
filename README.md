@@ -13,19 +13,11 @@ Two decks, one crossfader, and your Spotify.
 - **MIDI controllers**: teach it any knob, fader or button with MIDI learn (jog wheels, combinations and lights included). It was grown around the Hercules DJControl Starlight and Compact.
 - **Small things that matter**: an empty deck's jog wheel scrolls the song list, its load button blinks until there is a song, a small dot on the disc tells you if the song is all in memory, and a quiet line shows how hard the audio is working.
 
-## Run it
 
-You need a Spotify **Premium** account and a recent Rust toolchain.
-
-```sh
-cargo run --release -p klangfunk
-```
-
-Click the circle above a deck to sign in. For search and your playlists, add your own Spotify app's Client ID in the KlangFunk menu (the app tells you how). One login feeds both decks; turn on *Two logins* if you want a different account on each.
-
-macOS and Linux are the homes it was built on. A Flatpak recipe lives in `packaging/flatpak`.
 
 ## Good to know
+
+You need a Spotify **Premium** account 
 
 - It plays through [librespot](https://github.com/librespot-org/librespot), which is not an official Spotify client. This is a personal project and has nothing to do with Spotify. Keep to their terms and use it for your own listening.
 - The design notes (why the circle and the square, why the paper colour) are in `docs/DESIGN.md`; the audio decisions are in `docs/AUDIO.md`.
