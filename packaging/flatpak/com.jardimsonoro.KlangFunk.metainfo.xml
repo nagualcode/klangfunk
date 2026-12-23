@@ -11,6 +11,18 @@
   </description>
   <launchable type="desktop-id">com.jardimsonoro.KlangFunk.desktop</launchable>
   <categories><category>AudioVideo</category><category>Audio</category></categories>
-  <releases><release version="0.1.0" date="2026-12-09"/></releases>
+  <releases>
+    <release version="0.2.0" date="2026-12-23">
+      <description>
+        <ul>
+          <li>A deck stops when its song ends, and PLAY starts the song over.</li>
+          <li>PLAY on an empty deck loads the selected song.</li>
+          <li>Interrupted Spotify downloads go on where they stopped, and the connection comes back without the browser.</li>
+          <li>The sound survives cards that are pulled out, a sound server that restarts and a computer that would go to sleep.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-09"/>
+  </releases>
   <content_rating type="oars-1.1"/>
 </component>

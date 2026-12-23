@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "klangfunk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "eframe",
@@ -2611,14 +2611,14 @@ dependencies = [
 
 [[package]]
 name = "klangfunk-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "symphonia",
 ]
 
 [[package]]
 name = "klangfunk-library"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "klangfunk-spotify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "klangfunk-core",
  "klangfunk-library",
