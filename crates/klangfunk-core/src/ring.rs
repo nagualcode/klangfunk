@@ -13,6 +13,8 @@ use std::sync::{
 
 const FRAMES: usize = 1 << 17; // ~3 s a 44,1 kHz
 const MASK: usize = FRAMES - 1;
+/// `Shared::end` while the source may still have more to give.
+const OPEN: u64 = u64::MAX;
 
 struct Shared {
     data: Box<[AtomicU32]>, // f32 em bits, 2 por quadro
@@ -22,6 +24,9 @@ struct Shared {
     epoch: AtomicU64,
     /// Posição da faixa, em quadros, no índice `flush_to`.
     base: AtomicU64,
+    /// The write index where the song is over: its last frame has been pushed (`OPEN` until then).
+    /// It tells the end of a song from a queue that ran dry.
+    end: AtomicU64,
     /// Waveform preview of the song going through.
     wave: Arc<Wave>,
 }
@@ -33,6 +38,8 @@ pub struct RingTx(Arc<Shared>);
 pub struct RingRx {
     s: Arc<Shared>,
     seen: u64,
+    /// The write index `available` last counted up to.
+    upto: u64,
 }
 
 pub fn ring() -> (RingTx, RingRx) {
@@ -43,9 +50,10 @@ pub fn ring() -> (RingTx, RingRx) {
         flush_to: 0.into(),
         epoch: 0.into(),
         base: 0.into(),
+        end: OPEN.into(),
         wave: Arc::new(Wave::default()),
     });
-    (RingTx(s.clone()), RingRx { s, seen: 0 })
+    (RingTx(s.clone()), RingRx { s, seen: 0, upto: 0 })
 }
 
 impl RingTx {
@@ -81,7 +89,19 @@ impl RingTx {
     pub fn flush(&self, track_frames: u64) {
         self.0.base.store(track_frames, Relaxed);
         self.0.flush_to.store(self.0.write.load(Relaxed), Relaxed);
+        self.0.end.store(OPEN, Relaxed);
         self.0.epoch.fetch_add(1, Release);
+    }
+    /// The song's last frame has been pushed: when what is in the queue has been
+    /// read, the song is over (and the empty queue is not a gap in the sound).
+    pub fn finish(&self) {
+        self.0.end.store(self.0.write.load(Relaxed), Release);
+    }
+    /// The song is not over after all: a seek away from its end is on its way. Called
+    /// by whoever asks for the seek, so that a PLAY right behind it is not taken for
+    /// one more frame of a finished song.
+    pub fn reopen(&self) {
+        self.0.end.store(OPEN, Release);
     }
 }
 
@@ -99,7 +119,12 @@ impl RingRx {
     /// Quadros prontos para ler (já com seek aplicado).
     pub fn available(&mut self) -> usize {
         self.sync();
-        (self.s.write.load(Acquire) - self.s.read.load(Relaxed)) as usize
+        self.upto = self.s.write.load(Acquire);
+        (self.upto - self.s.read.load(Relaxed)) as usize
+    }
+    /// Whether what `available` just counted is the last of the song: nothing comes after it.
+    pub fn finished(&self) -> bool {
+        self.s.end.load(Acquire) == self.upto
     }
     /// Amostra do quadro `read + k`, canal `ch`.
     #[inline]
@@ -167,6 +192,28 @@ mod tests {
         assert_eq!(tx.push(&big), FRAMES);
         assert_eq!(tx.free(), 0);
         assert_eq!(tx.push(&[0.0, 0.0]), 0);
+    }
+
+    #[test]
+    fn the_end_is_known_only_when_the_source_says_so_and_a_seek_forgets_it() {
+        let (tx, mut rx) = ring();
+        assert!(rx.available() == 0 && !rx.finished(), "an empty queue is not a song that ended");
+        tx.push(&[0.1; 20]);
+        assert!(rx.available() == 10 && !rx.finished());
+        tx.finish();
+        assert!(rx.available() == 10 && rx.finished(), "these ten are the last");
+        rx.advance(10);
+        assert!(rx.available() == 0 && rx.finished());
+        // a source that has more to say after all is believed
+        tx.push(&[0.1; 4]);
+        assert!(rx.available() == 2 && !rx.finished());
+        tx.finish();
+        // the seek is announced first, then done
+        tx.reopen();
+        assert!(rx.available() == 2 && !rx.finished());
+        tx.finish();
+        tx.flush(500);
+        assert!(rx.available() == 0 && !rx.finished());
     }
 
     #[test]

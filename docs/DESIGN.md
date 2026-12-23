@@ -223,3 +223,16 @@ The sidebar is an outline (`outline-views.md`): disclosure triangles,
 - **The sound card coming back**: if the card is unplugged, the stream is reopened by itself every 2 s until it answers.
 - **Download dot**: a small dot in the middle of each disc while a Spotify song is on the deck: orange while it is still coming into memory, green once all of it is there. File songs show none.
 - **CPU line** (small, under the sound card name): the app's CPU in percent of one core, and the audio load (how much of each audio block's time the mixer uses; it turns red above 70 %, and near 100 % the sound drops out).
+
+## Revision 14: a deck shows what its song does, and nothing stops the party
+- **The end of a song stops its deck**: the record stands still, PLAY goes back to a triangle, the play light on the controller blinks as on any stopped deck, and the time shows the whole length. PLAY then starts the same song from the top. A loop near the end holds the song as before.
+- **The record turns only while the song moves.** With PLAY on and nothing to hear (the song has not arrived, there is no sound card) it stands still, and the line under the title, or the one in the middle, says why.
+- **PLAY on an empty deck loads the selected song**, on the screen and on the controller, exactly like the load button; it does not start it. (This replaces "PLAY does nothing on an empty deck" of revision 9.)
+- **A song asked for while Spotify is away waits on the deck** ("When Spotify is back: ..."). If the deck is playing by then, the song waits until it stops. Eject forgets it.
+- **Downloads go on where they stopped.** A song that was cut half way by the network is completed from there, also through a new connection, while what has arrived plays. It is given up only when Spotify answers and nothing of the song can be had. (Replaces the kept player and the stall watcher of revisions 11 to 13.)
+- **The way back to Spotify never ends**: the first try after 0.3 s, then 2, 4, 8 and every 15 s, always with the saved login. The browser opens only when there is no saved login or Spotify refuses it, never because the network is down. The deck's menu says which of the two it will be.
+- **Starting the app signs in by itself** from the saved login, so starting it again in the middle of a party costs a few seconds.
+- **The sound card may be missing at the start.** The app opens all the same, says "No sound" and looks for the card every 2 s. The meters fall to nothing instead of standing at the last thing they showed.
+- **The computer stays awake** while a song plays and for ten minutes after: no suspending, no screen going dark (the desktop's Inhibit portal; it ends with the app).
+- **A bug in the window costs a frame, not the music**: a panic while drawing is caught and the sound goes on.
+- The tint of the played part no longer throws a beam off the record at the very start and end of a song.

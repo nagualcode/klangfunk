@@ -19,27 +19,61 @@ fn fmt_time(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// One deck. `name` is the account's own name. Returns the rect of the shape
-/// before the name (it opens the deck's menu) and whether it was clicked.
-pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu_open: bool, art: Option<&egui::TextureHandle>, library: Option<bool>) -> (egui::Rect, bool) {
+/// What the person did on a deck that the deck cannot do by itself.
+pub struct DeckOut {
+    /// Where the shape before the name is (it opens the deck's menu), and whether it was clicked.
+    pub mark: egui::Rect,
+    pub menu: bool,
+    /// PLAY on an empty deck: put the selected song on it.
+    pub load: bool,
+}
+
+/// The record's rotation, kept from frame to frame.
+#[derive(Clone, Copy, Default)]
+struct Spin {
+    angle: f32,
+    /// The song frame shown last, and when it last changed.
+    at: u64,
+    moved: f64,
+}
+
+impl Spin {
+    /// Turns as long as the song moves, `step` further. PLAY alone is not enough: a song that has not
+    /// arrived yet, or with no sound card to play it, stands still, and so does the record.
+    fn turn(&mut self, at: u64, now: f64, playing: bool, step: f32) -> f32 {
+        if at != self.at {
+            (self.at, self.moved) = (at, now);
+        }
+        // (the position moves once per audio block, less often than the screen on some cards)
+        if playing && now - self.moved < 0.25 {
+            self.angle = (self.angle + step).rem_euclid(TAU);
+        }
+        self.angle
+    }
+}
+
+/// One deck. `name` is the account's own name; `coming_back` says that the connection is
+/// on its way back by itself.
+#[allow(clippy::too_many_arguments)]
+pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, coming_back: bool, menu_open: bool, art: Option<&egui::TextureHandle>, library: Option<bool>) -> DeckOut {
     let slot = d.slot;
     let color = theme::account_color(pal, slot);
     let p = d.params.clone();
-    let mut mark_hit = (egui::Rect::NOTHING, false);
+    let mut res = DeckOut { mark: egui::Rect::NOTHING, menu: false, load: false };
 
     // deck B mirrors deck A: its shape is at the right edge, then the name reading leftwards
     let layout = if slot == 0 { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Center) };
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), layout, |ui| {
         // the shape is the deck's account menu; the name is there only while the account is connected
-        mark_hit = crate::menus::mark_button(ui, pal, slot, menu_open);
+        (res.mark, res.menu) = crate::menus::mark_button(ui, pal, slot, menu_open);
         match name {
             Some(n) => ui.label(RichText::new(n).font(theme::title_font(20.0))),
-            None => ui.label(RichText::new("Not connected").font(theme::title_font(20.0)).color(pal.ink_soft)),
+            None => ui.label(RichText::new(if coming_back { "Connecting…" } else { "Not connected" }).font(theme::title_font(20.0)).color(pal.ink_soft)),
         };
         // when only one of the two connections is missing, say which
-        let missing = match (d.spotify.is_some(), library) {
+        let missing = match (d.online(), library) {
             (true, Some(false)) => Some("library not signed in"),
-            (false, Some(true)) => Some("player not connected"),
+            (false, Some(true)) if !coming_back => Some("player not connected"),
             _ => None,
         };
         if let Some(m) = missing {
@@ -47,26 +81,22 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
         }
     });
 
-    let loaded = d.info().loaded.load(Relaxed);
+    let loaded = !d.empty();
     let dur = d.info().duration_secs.get() as f64;
     // inside a loop (or reversed) what is heard is not the song's own playhead: show what is heard
     let heard = p.heard.load(Relaxed);
     let frames = if heard != NO_LOOP { heard } else { d.position.frames() };
     let pos = frames as f64 / SOURCE_RATE as f64;
-    p.loaded.store(loaded, Relaxed);
+    // a song never ends on its very last frame (and the length Spotify gives is rounded): once over, it shows its whole length
+    let pos = if p.over.load(Relaxed) && (dur - pos).abs() < 2.0 { dur } else { pos };
     let playing = p.play.load(Relaxed);
     let pitch = p.pitch.get();
 
-    // the notch turns at the song's real speed, so the pitch is visible
+    // the notch turns at the song's real speed, so the pitch is visible (and backwards under a reverse)
     let id = ui.make_persistent_id(("deck-angle", slot));
-    let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let angle = ui.ctx().data_mut(|m| {
-        let a = m.get_temp_mut_or_default::<f32>(id);
-        if playing && loaded {
-            *a = (*a + dt * (1.0 + pitch) * TAU * 0.5556).rem_euclid(TAU);
-        }
-        *a
-    });
+    let (now, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+    let speed = if p.rev.load(Relaxed) { -1.0 - pitch } else { 1.0 + pitch };
+    let angle = ui.ctx().data_mut(|m| m.get_temp_mut_or_default::<Spin>(id).turn(frames, now, playing && loaded, dt * speed * TAU * 0.5556));
 
     let h_ctrl = (ui.available_height() - 10.0).clamp(150.0, 330.0);
     let sections = if slot == 0 { ["disc", "pitch", "tone", "vol"] } else { ["vol", "tone", "pitch", "disc"] };
@@ -112,11 +142,18 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                         let w = ui.available_width();
                         let title = if d.title.is_empty() { "Empty deck".to_owned() } else { d.title.clone() };
                         ui.label(RichText::new(widgets::clip(ui.painter(), &title, 15.0, w)).size(15.0).strong().color(if d.title.is_empty() { pal.ink_soft } else { pal.ink }));
-                        if d.pending.is_some() || (d.spotify.is_none() && d.recovering()) {
-                            ui.label(RichText::new("Reconnecting to Spotify…").size(11.0).color(pal.signal_text));
-                        }
-                        let artist = if d.artist.is_empty() && !d.title.is_empty() { "Local file".to_owned() } else { d.artist.clone() };
-                        ui.label(RichText::new(widgets::clip(ui.painter(), &artist, 13.0, w)).color(pal.ink_soft));
+                        // the artist, or in its place what the deck is waiting for (nothing else moves on the screen)
+                        let (line, color2) = if let Some(t) = &d.pending {
+                            let why = if d.online() { "Next" } else { "When Spotify is back" };
+                            (format!("{why}: {}", t.title), pal.signal_text)
+                        } else if playing && p.waiting.load(Relaxed) {
+                            ("Waiting for the song to arrive…".to_owned(), pal.signal_text)
+                        } else if d.artist.is_empty() && !d.title.is_empty() {
+                            ("Local file".to_owned(), pal.ink_soft)
+                        } else {
+                            (d.artist.clone(), pal.ink_soft)
+                        };
+                        ui.label(RichText::new(widgets::clip(ui.painter(), &line, 13.0, w)).color(color2));
                         ui.label(RichText::new(format!("{} / {}", fmt_time(pos), fmt_time(dur))).monospace().color(pal.ink_soft));
                         // the two big buttons, like a CDJ's: CUE (stop, back to the start) and PLAY / PAUSE
                         ui.add_space(2.0);
@@ -126,8 +163,14 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                                 p.play.store(false, Relaxed);
                                 d.seek(0.0);
                             }
-                            if crate::learn::with(&d_id("play"), || widgets::transport_button(ui, pal, widgets::Transport::Play { playing }, color, loaded)).clicked() {
-                                p.play.store(!playing, Relaxed);
+                            // on an empty deck PLAY is a load button too
+                            let play = if loaded { widgets::Transport::Play { playing } } else { widgets::Transport::Load };
+                            if crate::learn::with(&d_id("play"), || widgets::transport_button(ui, pal, play, color, true)).clicked() {
+                                if loaded {
+                                    d.play_pause();
+                                } else {
+                                    res.load = true;
+                                }
                             }
                         });
                         let (a_set, b_set) = (lv.a.is_some(), lv.b.is_some());
@@ -152,8 +195,8 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
                             if crate::learn::with(&d_id("rev"), || widgets::icon_button(ui, pal, widgets::Icon::Reverse, "Play backwards", rev, color, loaded)).clicked() {
                                 p.rev.store(!rev, Relaxed);
                             }
-                            // takes the song off the deck; not while it plays
-                            if crate::learn::with(&d_id("unload"), || widgets::icon_button(ui, pal, widgets::Icon::Eject, "Take the song off the deck (not while it plays)", false, color, loaded && !playing)).clicked() {
+                            // takes the song off the deck (or the one it is waiting for); not while it plays
+                            if crate::learn::with(&d_id("unload"), || widgets::icon_button(ui, pal, widgets::Icon::Eject, "Take the song off the deck (not while it plays)", false, color, (loaded || d.pending.is_some()) && !playing)).clicked() {
                                 unload = true;
                             }
                         });
@@ -220,12 +263,13 @@ pub fn deck(ui: &mut Ui, pal: &Pal, d: &mut DeckHandle, name: Option<&str>, menu
     if unload {
         let _ = d.unload();
     }
-    mark_hit
+    res
 }
 
 /// The middle: the master spectrum, the headphone volume and the one crossfader,
-/// with each deck's headphone button at its end of the rail.
-pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<klangfunk_core::deck::DeckParams>; 2], underruns: u32, device: &str, cue_ready: bool, cpu: f32, audio_load: f32) {
+/// with each deck's headphone button at its end of the rail. `device` is what plays the mix; `None`: nothing does.
+#[allow(clippy::too_many_arguments)]
+pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<klangfunk_core::deck::DeckParams>; 2], underruns: u32, device: Option<&str>, cue_ready: bool, cpu: f32, audio_load: f32) {
     ui.vertical_centered(|ui| {
         // post-mixer, so what you see is what leaves: every band's level along the whole spectrum
         let bands: Vec<f32> = m.bands.iter().map(|b| b.get()).collect();
@@ -261,13 +305,41 @@ pub fn center(ui: &mut Ui, pal: &Pal, m: &MixerParams, decks: [&std::sync::Arc<k
             }
         }
         widgets::caption(ui, pal, "Crossfader");
-        if !device.is_empty() {
-            ui.label(RichText::new(device).size(11.0).color(pal.ink_soft));
+        match device {
+            Some("") => {}
+            Some(d) => _ = ui.label(RichText::new(d).size(11.0).color(pal.ink_soft)),
+            // (the status line says why)
+            None => _ = ui.label(RichText::new("No sound: looking for the card…").size(12.0).color(pal.signal_text)),
         }
         // small and quiet: the app's CPU, and how full the audio blocks are (near 100 % is when it drops out)
         ui.label(RichText::new(format!("CPU {:.0}% · audio {:.0}%", cpu, audio_load * 100.0)).size(10.0).color(if audio_load > 0.7 { pal.signal_text } else { pal.ink_soft }));
         if underruns > 0 {
-            ui.label(RichText::new(format!("{underruns} buffer gaps")).size(11.0).color(pal.signal_text));
+            ui.label(RichText::new(format!("{underruns} buffer gap{}", if underruns == 1 { "" } else { "s" })).size(11.0).color(pal.signal_text));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_turns_only_while_the_song_moves() {
+        let mut s = Spin::default();
+        let (mut now, mut at) = (10.0, 1000);
+        let mut run = |s: &mut Spin, secs: f64, moves: bool, playing: bool, step: f32| {
+            let before = s.angle;
+            for _ in 0..(secs * 30.0) as usize {
+                now += 1.0 / 30.0;
+                at += if moves { 1470 } else { 0 };
+                s.turn(at, now, playing, step);
+            }
+            s.angle - before
+        };
+        assert!(run(&mut s, 0.5, true, true, 0.1) > 1.0, "playing");
+        run(&mut s, 0.3, false, true, 0.1);
+        assert_eq!(run(&mut s, 5.0, false, true, 0.1), 0.0, "PLAY is on but the song does not move: it ended, or has not arrived");
+        assert_eq!(run(&mut s, 1.0, true, false, 0.1), 0.0, "a seek while paused does not turn it");
+        assert!(run(&mut s, 0.5, true, true, -0.1).abs() > 1.0, "and it turns back under a reverse");
+    }
 }

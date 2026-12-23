@@ -31,7 +31,13 @@ pub struct DeckParams {
     /// Send this deck to the headphones (pre-fader listen).
     pub cue: AtomicBool,
     pub peak: AtomicF32,
+    /// How many times the sound was cut because the next audio was not there in time.
     pub underruns: AtomicU32,
+    /// PLAY is on and the song has not arrived yet (it is still being downloaded): silence for now.
+    pub waiting: AtomicBool,
+    /// The song played to its end and the deck stopped by itself; nothing is left
+    /// to play until a seek. PLAY starts it from the top.
+    pub over: AtomicBool,
     /// Slip reverse: while on, the song plays backwards; when off it jumps back
     /// to where it would be (the song keeps running underneath).
     pub rev: AtomicBool,
@@ -72,6 +78,8 @@ impl Default for DeckParams {
             cue: AtomicBool::new(false),
             peak: AtomicF32::new(0.0),
             underruns: AtomicU32::new(0),
+            waiting: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             rev: AtomicBool::new(false),
             loop_cmd: AtomicU32::new(0),
             loop_a: AtomicU64::new(NO_LOOP),
@@ -108,6 +116,8 @@ pub struct Deck {
     lpos: f64,
     rev_pos: f64,
     was_rev: bool,
+    /// The last block ran out of audio (a gap is counted once, not once per block).
+    dry: bool,
 }
 
 impl Deck {
@@ -137,6 +147,7 @@ impl Deck {
             lpos: 0.0,
             rev_pos: 0.0,
             was_rev: false,
+            dry: false,
         }
     }
 
@@ -185,6 +196,7 @@ impl Deck {
             p.loop_b.store(NO_LOOP, Relaxed);
             p.loop_on.store(false, Relaxed);
             p.heard.store(NO_LOOP, Relaxed);
+            p.over.store(false, Relaxed);
         }
         // the jog wheel inside a loop moves within it, playing or not
         let nudge = p.nudge.swap(0, Relaxed);
@@ -201,10 +213,14 @@ impl Deck {
             }
             self.peak *= 0.8;
             p.peak.set(self.peak);
+            self.dry = false;
+            p.waiting.store(false, Relaxed);
             return;
         }
         let avail = self.rx.available();
-        let (mut off, mut copied, mut underrun) = (0usize, 0usize, false);
+        // what is in the queue is the last of the song: an empty queue then is its end, not a gap
+        let last = self.rx.finished();
+        let (mut off, mut copied, mut ran_out) = (0usize, 0usize, false);
         let mut done = 0;
         while done < l.len() {
             let n = BLOCK.min(l.len() - done);
@@ -295,7 +311,7 @@ impl Deck {
                             self.frac -= whole as f32;
                             off += whole;
                         } else {
-                            underrun = playing;
+                            ran_out = playing;
                         }
                     }
                 }
@@ -330,6 +346,20 @@ impl Deck {
             }
         }
         self.rx.advance(off.min(avail));
+        if ran_out && last {
+            // played to the end: the deck stops, and so does everything that shows it playing
+            p.play.store(false, Relaxed);
+            p.rev.store(false, Relaxed);
+            self.was_rev = false;
+            p.over.store(true, Relaxed);
+        }
+        let dry = ran_out && !last;
+        // a gap is sound that was cut: waiting for the first of it to arrive is not one
+        if dry && !self.dry && self.hist_end > self.hist_start {
+            p.underruns.fetch_add(1, Relaxed);
+        }
+        self.dry = dry;
+        p.waiting.store(dry, Relaxed);
         let heard = if self.looping {
             self.lpos as u64
         } else if self.was_rev {
@@ -338,9 +368,6 @@ impl Deck {
             NO_LOOP
         };
         p.heard.store(heard, Relaxed);
-        if underrun {
-            p.underruns.fetch_add(1, Relaxed);
-        }
         // medidor com queda suave
         p.peak.set(self.peak);
         self.peak *= 0.8;
@@ -456,6 +483,73 @@ mod tests {
         run(&mut d, 64);
         let after = d.params.heard.load(Relaxed);
         assert_eq!((after + (b - a) - before) % (b - a), 100);
+    }
+
+    #[test]
+    fn the_deck_stops_by_itself_when_the_song_is_over() {
+        let (tx, rx) = ring();
+        tx.push(&vec![0.5; 2 * 10_000]);
+        tx.finish();
+        let mut d = Deck::new(rx, Arc::new(DeckParams::default()), SOURCE_RATE);
+        d.params.play.store(true, Relaxed);
+        d.params.rev.store(true, Relaxed);
+        run(&mut d, 9_000);
+        assert!(d.params.play.load(Relaxed) && !d.params.over.load(Relaxed), "not yet");
+        run(&mut d, 2_000);
+        assert!(!d.params.play.load(Relaxed), "the song ended: PLAY goes off");
+        assert!(d.params.over.load(Relaxed) && !d.params.rev.load(Relaxed));
+        assert_eq!(d.params.underruns.load(Relaxed), 0, "the end of a song is not a gap");
+        assert_eq!(d.params.heard.load(Relaxed), NO_LOOP);
+        // and it stays where it ended
+        let at = d.position_secs();
+        run(&mut d, 5_000);
+        assert!((at - 10_000.0 / SOURCE_RATE as f64).abs() < 0.001 && d.position_secs() == at, "{at}");
+        // from the top: the seek is announced, PLAY is pressed at once, and only then does the source answer
+        tx.reopen();
+        d.params.play.store(true, Relaxed);
+        run(&mut d, 600);
+        assert!(d.params.play.load(Relaxed), "PLAY right after the seek is not swallowed by the old end");
+        assert!(d.params.waiting.load(Relaxed));
+        tx.flush(0);
+        tx.push(&vec![0.5; 2 * 10_000]);
+        let out = run(&mut d, 3_000);
+        assert!(out[2_900] > 0.4 && d.params.play.load(Relaxed) && !d.params.over.load(Relaxed) && !d.params.waiting.load(Relaxed));
+    }
+
+    #[test]
+    fn a_loop_near_the_end_goes_on_after_the_source_has_finished() {
+        let (tx, rx) = ring();
+        tx.push(&vec![0.5; 2 * 10_000]);
+        tx.finish();
+        let mut d = Deck::new(rx, Arc::new(DeckParams::default()), SOURCE_RATE);
+        d.params.play.store(true, Relaxed);
+        run(&mut d, 6_000);
+        d.params.loop_cmd.store(LOOP_SET_A, Relaxed);
+        run(&mut d, 2_000);
+        d.params.loop_cmd.store(LOOP_SET_B, Relaxed);
+        run(&mut d, 40_000);
+        assert!(d.params.play.load(Relaxed) && d.params.loop_on.load(Relaxed), "the loop holds the song");
+        d.params.loop_cmd.store(LOOP_TOGGLE, Relaxed);
+        run(&mut d, 4_000);
+        assert!(!d.params.play.load(Relaxed) && d.params.over.load(Relaxed), "let go, it plays out and stops");
+    }
+
+    #[test]
+    fn a_gap_is_counted_once_and_waiting_for_the_first_audio_is_not_one() {
+        let (tx, rx) = ring();
+        let mut d = Deck::new(rx, Arc::new(DeckParams::default()), SOURCE_RATE);
+        d.params.play.store(true, Relaxed);
+        run(&mut d, 5_000);
+        assert!(d.params.waiting.load(Relaxed) && d.params.play.load(Relaxed), "PLAY waits for the song");
+        assert_eq!(d.params.underruns.load(Relaxed), 0);
+        for gaps in 1..=2 {
+            tx.push(&vec![0.5; 2 * 3_000]);
+            run(&mut d, 2_000);
+            assert!(!d.params.waiting.load(Relaxed));
+            run(&mut d, 20_000);
+            assert_eq!(d.params.underruns.load(Relaxed), gaps, "one cut, one gap, however long it lasts");
+        }
+        assert!(d.params.play.load(Relaxed), "a gap does not stop the deck");
     }
 
     #[test]

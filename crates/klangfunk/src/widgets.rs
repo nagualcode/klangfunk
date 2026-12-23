@@ -183,6 +183,8 @@ pub fn icon_button(ui: &mut Ui, pal: &Pal, icon: Icon, tip: &str, on: bool, colo
 pub enum Transport {
     /// Play (a triangle) or, while it plays, pause (two bars).
     Play { playing: bool },
+    /// The play button of an empty deck: the same triangle, and it loads the selected song.
+    Load,
     /// Stop and go back to the start: a square.
     Cue,
 }
@@ -209,7 +211,7 @@ pub fn transport_button(ui: &mut Ui, pal: &Pal, kind: Transport, color: Color32,
                 });
             }
         }
-        Transport::Play { playing: false } => solid(p, depth, col, |p, o, cl| {
+        Transport::Play { playing: false } | Transport::Load => solid(p, depth, col, |p, o, cl| {
             p.add(Shape::convex_polygon(vec![c + o + vec2(-u * 0.7, -u), c + o + vec2(u * 1.1, 0.0), c + o + vec2(-u * 0.7, u)], cl, Stroke::NONE));
         }),
         Transport::Cue => solid(p, depth, col, |p, o, cl| {
@@ -219,6 +221,7 @@ pub fn transport_button(ui: &mut Ui, pal: &Pal, kind: Transport, color: Color32,
     let tip = match kind {
         Transport::Play { playing: true } => "Pause",
         Transport::Play { playing: false } => "Play",
+        Transport::Load => "Load the selected song",
         Transport::Cue => "Stop and go back to the start of the song",
     };
     if resp.has_focus() {
@@ -729,7 +732,7 @@ pub fn disc(ui: &mut Ui, pal: &Pal, d: f32, color: Color32, progress: f32, angle
         ((v.y.atan2(v.x) + FRAC_PI_2).rem_euclid(TAU)) / TAU
     };
     let mut out = DiscOut { seek: None, rect };
-    let mut shown = progress;
+    let mut shown = progress.clamp(0.0, 1.0);
     let in_hub = |pos: Pos2| (pos - c).length() < hub + 2.0;
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
         if !in_hub(pos) {
@@ -769,15 +772,22 @@ pub fn disc(ui: &mut Ui, pal: &Pal, d: f32, color: Color32, progress: f32, angle
         }));
         p.add(Shape::convex_polygon(pts, sheen, Stroke::NONE));
     }
-    // the played sector, as a tint
+    // the played sector, as a tint. A plain fan of triangles: egui's own polygon softens its edges, and
+    // where two of them meet at a needle's point (the first and the last moments of a song) that throws
+    // a beam of colour off the record
     if loaded && shown > 0.0 {
-        let n = ((shown * 96.0) as usize).max(2);
-        let mut pts = vec![c];
-        pts.extend((0..=n).map(|i| {
+        let tint = played.gamma_multiply(if pal.vinyl_light { 0.20 } else { 0.15 });
+        let n = ((shown * 96.0) as u32).max(2);
+        let mut fan = egui::Mesh::default();
+        fan.colored_vertex(c, tint);
+        for i in 0..=n {
             let a = -FRAC_PI_2 + TAU * shown * i as f32 / n as f32;
-            c + vec2(a.cos(), a.sin()) * (r - 1.0)
-        }));
-        p.add(Shape::convex_polygon(pts, played.gamma_multiply(if pal.vinyl_light { 0.20 } else { 0.15 }), Stroke::NONE));
+            fan.colored_vertex(c + vec2(a.cos(), a.sin()) * (r - 1.0), tint);
+            if i > 0 {
+                fan.add_triangle(0, i, i + 1);
+            }
+        }
+        p.add(Shape::mesh(fan));
     }
     // the waveform: bars standing on a ring around the hub
     if loaded && wave.total() > 0 {
@@ -996,6 +1006,26 @@ mod tests {
             assert!((zoom_of(zoom_frac(z)) - z).abs() < 1e-4, "{z}");
         }
         assert!(zoom_frac(1.0) > 0.3 && zoom_frac(1.0) < 0.5, "100% sits a little below the middle");
+    }
+
+    #[test]
+    fn nothing_is_painted_off_the_record_at_any_moment_of_the_song() {
+        let ctx = egui::Context::default();
+        let wave = klangfunk_core::wave::Wave::default();
+        for progress in [0.0, 1e-5, 1e-3, 0.02, 0.5, 0.7, 0.98, 0.999, 0.99999, 1.0, 1.01] {
+            let mut rect = Rect::NOTHING;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let pal = theme::pal(ui.ctx());
+                rect = disc(ui, &pal, 180.0, pal.a, progress, 0.3, true, "test", &wave, LoopView { a: None, b: None, on: false }, None).rect;
+            });
+            out.textures_delta.clear();
+            for prim in ctx.tessellate(out.shapes, 1.0) {
+                let egui::epaint::Primitive::Mesh(m) = prim.primitive else { continue };
+                for v in &m.vertices {
+                    assert!(rect.expand(6.0).contains(v.pos), "at {progress} something is painted at {:?}, the record is {rect:?}", v.pos);
+                }
+            }
+        }
     }
 
     #[test]

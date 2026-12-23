@@ -3,6 +3,7 @@
 mod accounts;
 mod app;
 mod art;
+mod awake;
 mod browser;
 mod decks;
 mod demo;

@@ -36,7 +36,6 @@ pub enum Cmd {
 pub struct Info {
     pub duration_secs: AtomicF32,
     pub loaded: AtomicBool,
-    pub ended: AtomicBool,
     pub failed: AtomicBool,
 }
 
@@ -109,9 +108,9 @@ fn open(path: &PathBuf) -> Result<(Session, f32), Error> {
         &MetadataOptions::default(),
     )?;
     let format = probed.format;
-    let track = format.default_track().ok_or(Error::DecodeError("sem faixa de áudio"))?;
+    let track = format.default_track().ok_or(Error::DecodeError("no audio track"))?;
     let (track_id, params) = (track.id, track.codec_params.clone());
-    let rate = params.sample_rate.ok_or(Error::DecodeError("sem taxa de amostragem"))?;
+    let rate = params.sample_rate.ok_or(Error::DecodeError("no sample rate"))?;
     let duration = match (params.n_frames, params.time_base) {
         (Some(n), Some(tb)) => {
             let t = tb.calc_time(n);
@@ -172,7 +171,8 @@ fn scan(path: &PathBuf, wave: &crate::wave::Wave, generation: u64) {
 fn run(ring: RingTx, rx: Receiver<Cmd>, info: Arc<Info>) {
     let mut session: Option<Session> = None;
     let (mut pending, mut off) = (Vec::<f32>::new(), 0usize);
-    let mut eof = false;
+    // `told`: the deck's queue knows that the song ends there
+    let (mut eof, mut told) = (false, false);
     loop {
         let idle = session.is_none() || (eof && off >= pending.len());
         let cmd = if idle {
@@ -196,11 +196,13 @@ fn run(ring: RingTx, rx: Receiver<Cmd>, info: Arc<Info>) {
                 off = 0;
                 eof = false;
                 info.loaded.store(false, Relaxed);
-                info.ended.store(false, Relaxed);
+                info.failed.store(false, Relaxed);
             }
             Some(Cmd::Load(path)) => {
-                info.ended.store(false, Relaxed);
                 info.failed.store(false, Relaxed);
+                // whatever comes of it, nothing more of the song before
+                pending.clear();
+                (off, eof, told) = (0, false, false);
                 match open(&path) {
                     Ok((s, dur)) => {
                         info.duration_secs.set(dur);
@@ -209,22 +211,22 @@ fn run(ring: RingTx, rx: Receiver<Cmd>, info: Arc<Info>) {
                         let g = wave.reset((dur as f64 * SOURCE_RATE as f64) as u64);
                         let p = path.clone();
                         thread::spawn(move || scan(&p, &wave, g));
-                        info.loaded.store(true, Relaxed);
                         session = Some(s);
-                        pending.clear();
-                        off = 0;
-                        eof = false;
                         ring.flush(0);
+                        info.loaded.store(true, Relaxed);
                     }
                     Err(e) => {
-                        eprintln!("klangfunk-core: não abriu {}: {e}", path.display());
+                        eprintln!("klangfunk-core: could not open {}: {e}", path.display());
                         info.failed.store(true, Relaxed);
                         info.loaded.store(false, Relaxed);
                         session = None;
+                        ring.flush(0);
                     }
                 }
             }
             Some(Cmd::Seek(secs)) => {
+                // also when it cannot be done: whoever asked for it has taken the end mark away
+                told = false;
                 if let Some(s) = &mut session {
                     let secs = secs.max(0.0);
                     let to = SeekTo::Time { time: Time::new(secs as u64, secs.fract()), track_id: Some(s.track_id) };
@@ -241,7 +243,6 @@ fn run(ring: RingTx, rx: Receiver<Cmd>, info: Arc<Info>) {
                         pending.clear();
                         off = 0;
                         eof = false;
-                        info.ended.store(false, Relaxed);
                         ring.flush((actual * SOURCE_RATE as f64) as u64);
                     }
                 }
@@ -257,7 +258,11 @@ fn run(ring: RingTx, rx: Receiver<Cmd>, info: Arc<Info>) {
             continue;
         }
         if eof {
-            info.ended.store(true, Relaxed);
+            // the last frame has been handed over: the deck stops when it has played it
+            if session.is_some() && !told {
+                ring.finish();
+                told = true;
+            }
             continue;
         }
         if let Some(s) = &mut session {
@@ -357,6 +362,45 @@ mod tests {
         assert!((pos_up - 2.2).abs() < 0.08, "pos {pos_up}");
         let (dn, _) = play(-0.08, 44_100, 1000.0, "dn");
         assert!((freq(&dn, 48_000.0) - 920.0).abs() < 10.0, "{}", freq(&dn, 48_000.0));
+    }
+
+    #[test]
+    fn a_file_plays_to_its_end_stops_the_deck_and_plays_again_after_a_seek() {
+        let (tx, rx) = ring();
+        let src = spawn(tx.clone());
+        let params = Arc::new(DeckParams::default());
+        let mut deck = Deck::new(rx, params.clone(), 44_100);
+        let p = write_wav("end", 44_100, 440.0, 1.0);
+        src.tx.send(Cmd::Load(p.clone())).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let mut play = |blocks: usize| {
+            let (mut l, mut r) = (vec![0.0; 441], vec![0.0; 441]);
+            for _ in 0..blocks {
+                deck.process(&mut l, &mut r, &mut vec![0.0; 441], &mut vec![0.0; 441]);
+            }
+            deck.position_secs()
+        };
+        params.play.store(true, Relaxed);
+        play(90);
+        assert!(params.play.load(Relaxed), "0.9 s of 1 s");
+        let pos = play(30);
+        assert!(!params.play.load(Relaxed) && params.over.load(Relaxed), "over at {pos}");
+        assert!((pos - 1.0).abs() < 0.01 && params.underruns.load(Relaxed) == 0, "{pos}");
+        // back to the top and PLAY, in one go, as the deck's button does
+        tx.reopen();
+        src.tx.send(Cmd::Seek(0.0)).unwrap();
+        params.play.store(true, Relaxed);
+        play(1);
+        thread::sleep(Duration::from_millis(200));
+        let pos = play(50);
+        assert!(params.play.load(Relaxed) && (0.3..0.6).contains(&pos), "plays again: {pos}");
+        // a file that does not open leaves nothing of the last one behind
+        src.tx.send(Cmd::Load("/no/such/file.wav".into())).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert!(src.info.failed.load(Relaxed) && !src.info.loaded.load(Relaxed));
+        assert_eq!(play(1), 0.0);
+        src.tx.send(Cmd::Stop).unwrap();
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]

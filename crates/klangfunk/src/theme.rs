@@ -80,7 +80,7 @@ const STAGE_DAY: f32 = 0.06;
 pub fn pal(ctx: &egui::Context) -> Pal {
     let dark = ctx.theme() == Theme::Dark;
     let base = if dark { DARK } else { LIGHT };
-    let (wa, wb) = ctx.data(|d| d.get_temp::<(f32, f32)>(egui::Id::new("stage"))).unwrap_or((0.0, 0.0));
+    let (wa, wb) = ctx.data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("stage"))).unwrap_or((0.0, 0.0));
     staged(&base, wa, wb, if dark { STAGE_NIGHT } else { STAGE_DAY })
 }
 
@@ -104,12 +104,12 @@ pub fn staged(base: &Pal, wa: f32, wb: f32, max: f32) -> Pal {
 /// Called once a frame with how loud each deck is (0 when it is paused). Eases
 /// toward the target, and keeps egui's own panel colours in step with the room.
 pub fn set_stage(ctx: &egui::Context, loud_a: f32, loud_b: f32) {
-    let wa = ctx.animate_value_with_time(egui::Id::new("stage-a"), loud_a, 0.6);
-    let wb = ctx.animate_value_with_time(egui::Id::new("stage-b"), loud_b, 0.6);
+    let wa = ctx.animate_value_with_time(egui::Id::unique("stage-a"), loud_a, 0.6);
+    let wb = ctx.animate_value_with_time(egui::Id::unique("stage-b"), loud_b, 0.6);
     // the steps are coarse so the style is only rebuilt when the room visibly changes
     let q = |v: f32| (v * 24.0).round() / 24.0;
     let (qa, qb) = (q(wa), q(wb));
-    let id = egui::Id::new("stage");
+    let id = egui::Id::unique("stage");
     if ctx.data(|d| d.get_temp::<(f32, f32)>(id)) == Some((qa, qb)) {
         return;
     }

@@ -65,6 +65,10 @@ on macOS and on any sound server, and it is already tested.
 | Stream pinned to its sink (`DONT_MOVE`) | Without it the server moves the stream to the default sink when its sink disappears: the headphones would play on the speakers |
 | Refuse a sink that is not in the list before opening | PipeWire gives a stream that asks for a missing sink the *default* sink, so a retry would put the headphones on the speakers |
 | The headphone output retries on its own every 2 s (`Engine::retry_cue`) | The main mix is not touched: no glitch for the room while a USB card is being plugged in |
+| Outputs open, and go away, on their own threads (`Playback::phase`) | A sound server that hangs takes seconds to be given up. The window used to wait for that, again and again |
+| The mixer gets its end of the headphone queue only when the headphones are open | Filled before anybody reads it, the queue would put the headphones seconds behind the room |
+| The main mix starts with 40 ms and asks for half as much again after each cut (up to 150 ms) | A computer that needs more slack has one cut, or two, and not one every few minutes all night |
+| A `cpal` stream is taken for lost after 50 errors in a row with no audio asked for in between | On Linux `cpal` never says "device not available": a card that is gone is the same error over and over, as fast as a thread can run |
 | A sound-server output is stereo, at 48 kHz | The server converts to the card's own rate |
 
 **Verified** (`cargo run --example audio_probe -- default pulse:<sink> 20 file.wav`,
@@ -109,3 +113,25 @@ so it works with the waveform off.
 `.klangfunk`: JSON with the library, the MIDI controller and assignments, and
 the sound-card choices (device names, pairs, headphone delay). Logins are not in
 it. Unknown fields are ignored, so older files open in newer versions.
+
+## Keeping a set going
+
+What can go wrong at a party, what the app does about it, and how that was checked.
+"Live" means the real program on a virtual screen with a PipeWire server and two made-up
+cards, the main one being recorded; "test" means `cargo test`.
+
+| What happens | What the app does | Checked |
+|---|---|---|
+| The headphones are pulled out | The main mix goes on without a cut; the headphones come back when the card does | live |
+| The main card is pulled out | The song stands still where it was and goes on about a second after the card is back, also with the window hidden | live |
+| The sound server is killed or restarted | The same, on a named card and on the system's default output | live |
+| The sound server hangs | The window goes on working; so does starting the app | live, test |
+| The computer is late with the audio (the app frozen for 60 ms, eight times) | Heard four times, each with a longer buffer; the last four not at all | live |
+| The network is down for a minute | The song on the other deck without a cut, the decks "Connecting", no browser | live (no network at all), test |
+| A download is cut half way | It goes on where it was, also through another connection | test (a stand-in for Spotify) |
+| Spotify's link is dead and does not say so | The song's key does not come while the rest of Spotify answers: the link is closed and made again | not checked (needs the real Spotify) |
+| A bug while drawing the window | The frame is lost, the sound goes on, and the window is whole again as soon as the bug is not met | live (92 failed frames in a row, on purpose) |
+
+**Not verified.** A real Spotify account, real cards and a real controller: none of them
+could be reached from where revision 14 was made. The first thing to try at home is
+pulling the network cable in the middle of a download.

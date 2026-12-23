@@ -24,8 +24,19 @@ fn main() {
     };
     let mut e = match klangfunk::engine::Engine::start(None, true, &cfg) {
         Ok(e) => e,
-        Err(err) => return println!("master failed: {err}"),
+        Err(err) => return println!("engine failed: {err}"),
     };
+    // a sound-server output opens on its own time
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        e.poll_outputs();
+        if e.audio_error.is_some() || (e.sounding() && (e.cue_ready() || e.cue_error.is_some())) {
+            break;
+        }
+    }
+    if let Some(err) = &e.audio_error {
+        return println!("master failed: {err}");
+    }
     println!("master: {} ({} ch)", e.device_name, e.channels);
     match &e.cue_error {
         Some(err) => return println!("headphones failed: {err}"),
@@ -49,6 +60,7 @@ fn main() {
     let mut e = e;
     for sec in 0..secs {
         std::thread::sleep(std::time::Duration::from_secs(1));
+        e.poll_outputs();
         if e.cue_wanted_but_down(&cfg) {
             e.retry_cue(&cfg);
             println!("t={sec}s headphones down; retry: {}", e.cue_error.clone().unwrap_or_else(|| "open again".into()));

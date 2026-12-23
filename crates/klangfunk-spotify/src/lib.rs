@@ -7,9 +7,10 @@
 pub mod account;
 pub mod art;
 pub mod link;
+mod oauth;
 pub mod sink;
-pub mod webapi;
 pub mod source;
+pub mod webapi;
 
 pub use account::{Account, LoginError};
 pub use source::SpotifyDeck;

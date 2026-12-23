@@ -100,7 +100,7 @@ impl App {
         {
             let player = self.engine.as_ref().ok().map(|e| match &e.decks[slot].login {
                 Login::Connected(u) => (true, format!("Player: {u}")),
-                Login::Connecting => (false, "Player: waiting for the browser…".to_owned()),
+                Login::Connecting => (false, format!("Player: {}", if e.decks[slot].browser { "waiting for the browser…" } else { "connecting…" })),
                 Login::Failed(_) => (false, "Player: could not connect".to_owned()),
                 Login::Idle => (false, "Player: not connected".to_owned()),
             });
@@ -119,7 +119,8 @@ impl App {
                 self.connect_all(slot);
             }
             if one_button && !player_ok && !waiting {
-                note(ui, pal, "Opens the browser twice: player, then library.");
+                let saved = self.engine.as_ref().is_ok_and(|e| e.decks[slot].has_saved_login());
+                note(ui, pal, browser_note(saved, Some(signed)));
             }
         }
 
@@ -134,8 +135,8 @@ impl App {
         let other_has_login = e.decks[other].has_saved_login();
         let (state, text) = match &e.decks[slot].login {
             Login::Connected(u) => (1, format!("Connected as {u}")),
-            Login::Connecting => (2, "Waiting for the browser…".to_owned()),
-            Login::Failed(m) => (3, format!("Could not connect: {m}")),
+            Login::Connecting => (2, if e.decks[slot].browser { "Waiting for the browser…" } else { "Connecting with the saved login…" }.to_owned()),
+            Login::Failed(m) => (3, format!("Could not connect: {m}{}", if e.decks[slot].recovering() { ". It keeps trying by itself." } else { "" })),
             Login::Idle => (0, "Not connected".to_owned()),
         };
         ui.label(RichText::new(text).color(if state == 3 { pal.signal_text } else { pal.ink }));
@@ -175,7 +176,7 @@ impl App {
             }
         }
         if (state == 0 || state == 3) && !one_button {
-            note(ui, pal, "Connect opens your browser.");
+            note(ui, pal, browser_note(e.decks[slot].has_saved_login(), None));
         }
 
         // ---- library (Web API)
@@ -323,21 +324,20 @@ impl App {
                 CueRoute::Device => ("device".into(), self.settings.cue_pair),
             };
             self.save_settings();
-            self.audio_status = match &mut self.engine {
-                Ok(e) => e.open_audio(&cfg).err(),
-                Err(_) => None,
-            };
+            if let Ok(e) = &mut self.engine {
+                e.open_audio(&cfg);
+            }
         }
         if let Ok(e) = &self.engine {
             if let Some(m) = &e.cue_error {
                 ui.label(RichText::new(format!("Headphones: {m}")).size(12.0).color(pal.signal_text));
             }
         }
-        match (&self.engine, &self.audio_status) {
-            (_, Some(m)) => {
-                ui.label(RichText::new(format!("Could not open it: {m}")).size(12.0).color(pal.signal_text));
+        match &self.engine {
+            Ok(engine::Engine { audio_error: Some(m), .. }) => {
+                ui.label(RichText::new(format!("Could not open it: {m}. It is looked for again every two seconds.")).size(12.0).color(pal.signal_text));
             }
-            (Ok(e), None) if e.channels > 0 => note(ui, pal, &format!("{}, {} channels", e.device_name, e.channels)),
+            Ok(e) if e.channels > 0 => note(ui, pal, &format!("{}, {} channels", e.device_name, e.channels)),
             _ => {}
         }
 
@@ -527,7 +527,7 @@ impl App {
                 let cfg = self.settings.audio();
                 if let Ok(e) = &mut self.engine {
                     e.mixer.cue_db.set(self.settings.cue_db);
-                    self.audio_status = e.open_audio(&cfg).err();
+                    e.open_audio(&cfg);
                 }
                 self.project_note = Some(format!("Opened {}.", path.display()));
             }
@@ -575,6 +575,17 @@ impl App {
         self.lists.clear();
         self.confirm_clear = false;
         self.reset_note = Some("Cleared. Sign in again from the decks. To change account, also sign out in the browser.".into());
+    }
+}
+
+/// What Connect does about the browser: `saved`, the player's login is on disk; `library`, whether the
+/// library (when there is one) is signed in.
+fn browser_note(saved: bool, library: Option<bool>) -> &'static str {
+    match (saved, library) {
+        (true, Some(false)) => "Opens the browser for the library.",
+        (true, _) => "Uses the saved login: the browser opens only if Spotify refuses it.",
+        (false, Some(false)) => "Opens the browser twice: player, then library.",
+        (false, _) => "Opens your browser.",
     }
 }
 

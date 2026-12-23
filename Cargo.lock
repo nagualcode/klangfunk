@@ -2606,6 +2606,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zbus",
 ]
 
 [[package]]
@@ -2629,6 +2630,7 @@ version = "0.1.0"
 dependencies = [
  "klangfunk-core",
  "klangfunk-library",
+ "libc",
  "librespot-core",
  "librespot-metadata",
  "librespot-oauth",

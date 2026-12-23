@@ -80,6 +80,8 @@ pub enum Event {
     Learned,
     /// Load the song selected in the list on deck `slot`.
     Load(usize),
+    /// PLAY on a song that is over: play it again from the top.
+    Replay(usize),
     /// Play the selected song in the headphones only (again: stop).
     Preview,
     /// Take the song off deck `slot` (refused while it plays).
@@ -404,8 +406,11 @@ impl Shared {
         let p = &self.decks[slot];
         let flip = |b: &std::sync::atomic::AtomicBool| b.store(!b.load(Relaxed), Relaxed);
         match name {
-            // with no song on the deck there is nothing to play
-            "play" if p.loaded.load(Relaxed) || p.play.load(Relaxed) => flip(&p.play),
+            // on an empty deck PLAY is one more load button
+            "play" if !p.loaded.load(Relaxed) => lock(&self.events).push(Event::Load(slot)),
+            // at the end of a song there is nothing left to play: back to the top first, which takes a seek
+            "play" if p.over.load(Relaxed) && !p.play.load(Relaxed) => lock(&self.events).push(Event::Replay(slot)),
+            "play" => flip(&p.play),
             "cue" => flip(&p.cue),
             "rev" => flip(&p.rev),
             "loop_a" => p.loop_cmd.store(LOOP_SET_A, Relaxed),
@@ -590,18 +595,29 @@ mod combo_tests {
     }
 
     #[test]
-    fn play_needs_a_song_and_one_assignment_can_be_forgotten() {
+    fn play_loads_on_an_empty_deck_and_starts_over_at_the_end_of_a_song() {
         let s = shared();
         s.set_bindings(vec![
             Binding { control: "d0.play".into(), kind: Kind::Note, ch: 0, num: 1, modifier: None },
             Binding { control: "d0.rev".into(), kind: Kind::Note, ch: 0, num: 2, modifier: None },
         ]);
-        s.handle(&[0x90, 1, 100]);
-        assert!(!s.decks[0].play.load(Relaxed), "empty deck");
+        let press = |s: &Shared| {
+            s.handle(&[0x90, 1, 100]);
+            s.handle(&[0x80, 1, 0]);
+        };
+        press(&s);
+        assert!(!s.decks[0].play.load(Relaxed), "empty deck: nothing to play");
+        assert_eq!(s.take_events(), vec![Event::Load(0)], "it asks for the selected song, as the load button does");
         s.decks[0].loaded.store(true, Relaxed);
-        s.handle(&[0x80, 1, 0]);
-        s.handle(&[0x90, 1, 100]);
+        press(&s);
         assert!(s.decks[0].play.load(Relaxed));
+        press(&s);
+        assert!(!s.decks[0].play.load(Relaxed));
+        assert!(s.take_events().is_empty(), "with a song it plays and pauses, nothing else");
+        // the song played to its end
+        s.decks[0].over.store(true, Relaxed);
+        press(&s);
+        assert_eq!(s.take_events(), vec![Event::Replay(0)]);
         s.forget("d0.play");
         assert_eq!(s.bindings().len(), 1);
         assert_eq!(s.bindings()[0].control, "d0.rev");

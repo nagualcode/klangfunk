@@ -5,6 +5,7 @@
 //! login serve ao app inteiro: a busca de catálogo não depende de qual conta
 //! entrou. O refresh token fica num arquivo local só do usuário.
 
+use crate::oauth;
 use klangfunk_library::Track;
 use librespot_oauth::OAuthClientBuilder;
 use serde::{Deserialize, Serialize};
@@ -37,10 +38,10 @@ pub enum WebError {
 impl std::fmt::Display for WebError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotConfigured => write!(f, "informe o Client ID do seu app do Spotify"),
-            Self::NotLoggedIn => write!(f, "entre na Web API primeiro"),
-            Self::Login(e) => write!(f, "login: {e}"),
-            Self::RateLimited(s) => write!(f, "o Spotify pediu para esperar {s} s"),
+            Self::NotConfigured => write!(f, "enter the Client ID of your Spotify app"),
+            Self::NotLoggedIn => write!(f, "sign in to the library first"),
+            Self::Login(e) => write!(f, "signing in: {e}"),
+            Self::RateLimited(s) => write!(f, "Spotify asks for a wait of {s} s"),
             Self::Forbidden => write!(f, "the Spotify app is not allowed to read this playlist"),
             Self::Http(e) => write!(f, "{e}"),
         }
@@ -81,6 +82,10 @@ pub struct WebApi {
     client_id: String,
     path: PathBuf,
     state: Mutex<Option<Stored>>,
+    /// Held while the token is renewed. Spotify may answer with a new refresh token and void the old
+    /// one: two renewals at once (playlists and likes are read together) could leave the void one on
+    /// file, and the library would ask for the browser again.
+    renewing: tokio::sync::Mutex<()>,
 }
 
 impl WebApi {
@@ -91,7 +96,7 @@ impl WebApi {
             .ok()
             .and_then(|b| serde_json::from_slice::<Stored>(&b).ok())
             .filter(|s| s.client_id == client_id && !s.refresh_token.is_empty() && s.scopes.iter().map(String::as_str).eq(SCOPES.iter().copied()));
-        Self { client_id, path: path.to_owned(), state: Mutex::new(stored) }
+        Self { client_id, path: path.to_owned(), state: Mutex::new(stored), renewing: Default::default() }
     }
 
     pub fn is_logged_in(&self) -> bool {
@@ -124,14 +129,7 @@ impl WebApi {
         if !valid_client_id(&self.client_id) {
             return Err(WebError::NotConfigured);
         }
-        let t = OAuthClientBuilder::new(&self.client_id, REDIRECT_URI, SCOPES.to_vec())
-            .open_in_browser()
-            .with_custom_message("Pronto! Pode voltar ao KlangFunk e fechar esta aba.")
-            .build()
-            .map_err(|e| WebError::Login(e.to_string()))?
-            .get_access_token_async()
-            .await
-            .map_err(|e| WebError::Login(e.to_string()))?;
+        let t = oauth::sign_in(&self.client_id, REDIRECT_URI, SCOPES).await.map_err(WebError::Login)?;
         let s = Stored {
             client_id: self.client_id.clone(),
             scopes: SCOPES.iter().map(|s| s.to_string()).collect(),
@@ -176,15 +174,16 @@ impl WebApi {
     }
 
     async fn token(&self) -> Result<String, WebError> {
+        let _turn = self.renewing.lock().await;
         let cur = self.lock().clone().ok_or(WebError::NotLoggedIn)?;
         if !needs_refresh(cur.expires_at, now()) {
             return Ok(cur.access_token);
         }
-        let t = OAuthClientBuilder::new(&self.client_id, REDIRECT_URI, SCOPES.to_vec())
-            .build()
-            .map_err(|e| WebError::Login(e.to_string()))?
-            .refresh_token_async(&cur.refresh_token)
+        let client = OAuthClientBuilder::new(&self.client_id, REDIRECT_URI, SCOPES.to_vec()).build().map_err(|e| WebError::Login(e.to_string()))?;
+        // (the others wait for this one, so it may not wait without end)
+        let t = tokio::time::timeout(Duration::from_secs(15), client.refresh_token_async(&cur.refresh_token))
             .await
+            .map_err(|_| WebError::Http("Spotify did not answer".into()))?
             .map_err(|e| WebError::Login(e.to_string()))?;
         let s = Stored {
             client_id: self.client_id.clone(),

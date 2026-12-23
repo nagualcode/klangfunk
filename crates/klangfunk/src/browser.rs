@@ -41,6 +41,7 @@ enum Act {
     Submit,
     OpenHit(bool, klangfunk_spotify::webapi::Hit),
     Preview(Track),
+    Say(&'static str),
 }
 
 enum Item<'a> {
@@ -381,12 +382,10 @@ impl App {
     fn list_pane(&mut self, ui: &mut Ui, pal: &Pal, acts: &mut Vec<Act>) {
         let in_library_view = matches!(self.view, View::Library(_));
         let playlists: Vec<(u64, String)> = self.library.playlists.iter().map(|p| (p.id, p.name.clone())).collect();
-        let can = |t: &Track| -> [bool; 2] {
-            match &self.engine {
-                Ok(e) => [e.decks[0].can_load(t), e.decks[1].can_load(t)],
-                Err(_) => [false, false],
-            }
-        };
+        // a deck takes a song now, or keeps it until its connection is back
+        let waits: [bool; 2] = std::array::from_fn(|slot| self.coming_back(slot));
+        let engine = &self.engine;
+        let can = |t: &Track| -> [bool; 2] { std::array::from_fn(|slot| waits[slot] || engine.as_ref().is_ok_and(|e| e.decks[slot].can_load(t))) };
 
         // what to list, and what to call it (the scope is always on screen)
         let key = (self.library.tracks.len(), self.lib_gen.get());
@@ -526,7 +525,7 @@ impl App {
         self.selected_row.1 = selected;
         let load = std::mem::take(&mut self.pending_load);
         let preview = std::mem::take(&mut self.pending_preview);
-        if (load.contains(&true) || preview) && total > 0 {
+        if load.contains(&true) || preview {
             let track: Option<&Track> = match all_ids {
                 Some(ids) => ids.get(selected).and_then(|id| self.library.tracks.get(id)),
                 None => match items.get(selected) {
@@ -534,13 +533,15 @@ impl App {
                     _ => None,
                 },
             };
-            if let Some(t) = track {
-                if preview {
-                    acts.push(Act::Preview(t.clone()));
+            match track {
+                Some(t) => {
+                    if preview {
+                        acts.push(Act::Preview(t.clone()));
+                    }
+                    // (a deck that cannot take it says why)
+                    acts.extend((0..2).filter(|s| load[*s]).map(|slot| Act::Load(slot, t.clone())));
                 }
-                for slot in (0..2).filter(|s| load[*s] && can(t)[*s]) {
-                    acts.push(Act::Load(slot, t.clone()));
-                }
+                None => acts.push(Act::Say("No song is selected in the list.")),
             }
         }
         let reveal = steps != 0;
@@ -615,19 +616,8 @@ impl App {
     fn apply(&mut self, acts: Vec<Act>) {
         for a in acts {
             match a {
-                Act::Load(slot, t) => {
-                    let single = !self.settings.two_logins;
-                    if let Ok(e) = &mut self.engine {
-                        // the connection is coming back by itself: keep the song and load it when it is up
-                        let coming_back = matches!(t.source, klangfunk_library::Source::Spotify { .. }) && e.decks[slot].spotify.is_none() && (e.decks[slot].recovering() || (single && e.decks[0].recovering()));
-                        if coming_back {
-                            e.decks[slot].queue(&t);
-                            self.status = format!("Reconnecting to Spotify: deck {} loads it as soon as it is back.", if slot == 0 { "A" } else { "B" });
-                        } else if let Err(m) = e.decks[slot].load(&t) {
-                            self.status = m;
-                        }
-                    }
-                }
+                Act::Load(slot, t) => self.load_on(slot, &t),
+                Act::Say(m) => self.status = m.into(),
                 Act::Add(t) => {
                     self.library.add_track(t);
                     self.save_library();
